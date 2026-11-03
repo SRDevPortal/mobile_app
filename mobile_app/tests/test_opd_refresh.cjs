@@ -35,3 +35,32 @@ test('hidden during pending refresh does not start a follow-up until visible',as
  h.document.hidden=false;const next=h.portal.refresh();h.calls[1].resolve(h.result);await next;
  assert.equal(h.calls.length,2);
 });
+
+test('checkout defaults to today independently of the check-in date',async()=>{
+ const h=harness();h.portal.section='checkout';h.portal.queueDate='2026-09-01';
+ h.portal.renderCheckout=()=>{};
+ const pending=h.portal.refresh();
+ assert.match(h.calls[0].method,/checkout_list$/);
+ assert.equal(h.calls[0].args.date,'2026-10-13');
+ h.calls[0].resolve({date:'2026-10-13',rooms:[],visits:[]});await pending;
+});
+
+test('checkout date change discards an old response and reloads the selected day',async()=>{
+ const h=harness();h.portal.section='checkout';h.portal.renderCheckout=()=>{h.portal.renders=(h.portal.renders||0)+1;};
+ const pending=h.portal.refresh();h.portal.checkoutDate='2026-10-01';h.portal.refresh();
+ h.calls[0].resolve({date:'2026-10-13',rooms:[],visits:[]});await h.tick();
+ assert.equal(h.portal.renders||0,0);
+ assert.equal(h.calls[1].args.date,'2026-10-01');
+ h.calls[1].resolve({date:'2026-10-01',rooms:[],visits:[]});await pending;
+ assert.equal(h.portal.renders,1);assert.equal(h.portal.data.date,'2026-10-01');
+});
+
+test('checkout renders a date picker even when the selected day is empty',()=>{
+ const h=harness();let html='';
+ h.portal.data={date:'2026-10-01',rooms:[],visits:[]};
+ h.portal.$root={find(){return {html(value){html=value;}};}};
+ h.portal.renderCheckout();
+ assert.match(html,/type="date" data-checkout-date/);
+ assert.match(html,/value="2026-10-01"/);
+ assert.match(html,/No patients awaiting checkout for this date/);
+});

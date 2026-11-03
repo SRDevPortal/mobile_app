@@ -1,7 +1,7 @@
 // Appointment draft autosave owned by mobile_app.
 function setup_appointment_autosave(frm) {
     if (frm._appointment_autosave) return;
-    const state = frm._appointment_autosave = { timer: null, saving: false };
+    const state = frm._appointment_autosave = { timer: null, saving: false, enabled: false, delay_ms: 30000 };
     // Only notify when attention is needed; never add status text to the toolbar.
     const notify = (message, indicator) => {
         const key = frm.doc.name + ':' + message;
@@ -32,13 +32,13 @@ function setup_appointment_autosave(frm) {
     };
     const schedule = () => {
         clearTimeout(state.timer);
-        if (!eligible()) { state.notice = null; return; }
+        if (!state.enabled || !eligible()) { state.notice = null; return; }
         if (state.saving) return;
         const name = frm.doc.name;
-        state.timer = setTimeout(() => save(name), 1000);
+        state.timer = setTimeout(() => save(name), state.delay_ms);
     };
     const save = async (name) => {
-        if (!eligible() || frm.doc.name !== name) return;
+        if (!state.enabled || !eligible() || frm.doc.name !== name) return;
         if (!frm.is_dirty()) {
             state.notice = null;
             return;
@@ -86,6 +86,19 @@ function setup_appointment_autosave(frm) {
         clearTimeout(state.timer);
         state.notice = null;
     });
+    state.settings_ready = frappe.xcall('mobile_app.autosave_settings.get_settings').then(settings => {
+        const seconds = Number(settings.delay_seconds);
+        if (typeof settings.enabled !== 'boolean' || !Number.isInteger(seconds) || seconds < 1 || seconds > 3600) {
+            throw new Error('Invalid encounter autosave settings');
+        }
+        state.enabled = settings.enabled;
+        state.delay_ms = seconds * 1000;
+        if (frm.is_dirty()) schedule();
+    }).catch(() => {
+        state.enabled = false;
+        clearTimeout(state.timer);
+        notify(__('Autosave settings could not be loaded. Use Save and reload the page to retry.'), 'orange');
+    });
 }
 
 function appointment_autosave_complete(frm) {
@@ -119,4 +132,3 @@ frappe.ui.form.on('Patient Encounter', {
         setup_appointment_autosave(frm);
     }
 });
-

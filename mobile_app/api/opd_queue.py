@@ -177,7 +177,7 @@ def _route_data(doc):
     return {k: doc.get(k) for k in ('name', 'route_name', 'department', *ROOM_FIELDS, 'booking_labels', 'revision')} | {'steps':_route_steps(doc), 'route_name':doc.get('route_name') or doc.get('department') or doc.name}
 
 
-def _visit_data(doc, doctors=None, clinics=None, workflows=None):
+def _visit_data(doc, doctors=None, clinics=None, workflows=None, encounter_statuses=None):
     result = {k: doc.get(k) for k in ('name', 'patient', 'patient_name', 'department', 'original_doctor',
         'consultation_doctor', 'visit_date', 'status', 'stage_index', 'priority', 'revision', 'encounter',
         'source_doctype', 'source_name', 'route_version', 'vitals')} | {
@@ -191,8 +191,11 @@ def _visit_data(doc, doctors=None, clinics=None, workflows=None):
     from mobile_app.api import appointment_calendar as cal
     workflow = (workflows.get(cal._key(doc.source_doctype, doc.source_name), {}) if workflows is not None else cal._workflow(doc.source_doctype, doc.source_name)) if doc.source_doctype else {}
     result['appointment_status'] = cal._status(None, workflow) if doc.source_doctype else None
-    # Match reception checkout eligibility, including appointments completed elsewhere.
-    if doc.get('checkout_completed_at') or result['appointment_status'] == 'Completed':
+    if encounter_statuses is None:
+        encounter_statuses = _visit_encounter_statuses([doc])
+    # Submission completes checkout even when reception flags were not recorded.
+    if (doc.get('checkout_completed_at') or result['appointment_status'] == 'Completed'
+            or encounter_statuses.get(doc.name) == 1):
         result['checkout_status'] = 'Checked out'
     elif doc.status == 'Withdrawn':
         result['checkout_status'] = 'Not applicable'
@@ -201,9 +204,26 @@ def _visit_data(doc, doctors=None, clinics=None, workflows=None):
     else:
         result['checkout_status'] = 'Not ready'
     result['can_complete_appointment'] = bool(_roles() & cal.RECEPTION_ROLES) and bool(
+        result['checkout_status'] != 'Checked out' and
         doc.source_doctype and result['appointment_status'] == 'Checked In' and
         doc.status == 'Completed' and doc.stages and all(s.state == 'Completed' for s in doc.stages))
     return frappe.parse_json(frappe.as_json(result))
+
+
+def _visit_encounter_statuses(visits):
+    """Resolve the same encounter as checkout, with batched reads for lists."""
+    appointments = {v.source_name for v in visits
+                    if not v.get('encounter') and v.source_doctype == 'Mobile App Appointment' and v.source_name}
+    linked = {a.name: a.patient_encounter for a in frappe.get_all('Mobile App Appointment',
+        filters={'name': ['in', list(appointments)]}, fields=['name', 'patient_encounter'])} if appointments else {}
+    names = {v.name: (v.get('encounter') or
+                     (v.source_name if v.source_doctype == 'Patient Encounter' else
+                      linked.get(v.source_name) if v.source_doctype == 'Mobile App Appointment' else None))
+             for v in visits}
+    encounters = list({name for name in names.values() if name})
+    statuses = {e.name: e.docstatus for e in frappe.get_all('Patient Encounter',
+        filters={'name': ['in', encounters]}, fields=['name', 'docstatus'])} if encounters else {}
+    return {visit: statuses.get(encounter) for visit, encounter in names.items()}
 
 
 def _visit_rows(visits):
@@ -215,7 +235,8 @@ def _visit_rows(visits):
     keys = [cal._key(v.source_doctype, v.source_name) for v in visits if v.source_doctype]
     workflows = {w.name:w for w in frappe.get_all(cal.WORKFLOW, filters={'name':['in',keys]},
         fields=['name','workflow_status'])} if keys else {}
-    return [_visit_data(v, doctors, clinics, workflows) for v in visits]
+    encounter_statuses = _visit_encounter_statuses(visits)
+    return [_visit_data(v, doctors, clinics, workflows, encounter_statuses) for v in visits]
 
 
 @frappe.whitelist()
@@ -1031,6 +1052,20 @@ def _viewer_record(doc, only=None):
     return {'doctype':doc.doctype,'name':doc.name,'fields':fields_for(doc,doc.meta,only)}
 
 
+def _visit_room_rows(current, clinic):
+    rooms = []
+    for name in dict.fromkeys(stage.room for stage in current.stages):
+        matches = store.records('Room', {'name': name}) if name else []
+        if not matches:
+            rooms.append({'name': name, 'room_number': 'Unavailable'})
+            continue
+        room = matches[0]
+        if room.clinic != clinic:
+            frappe.throw('The record belongs to another clinic.', frappe.PermissionError)
+        rooms.append({'name': room.name, 'room_number': room.room_number})
+    return rooms
+
+
 @frappe.whitelist()
 def patient_overview(clinic,visit):
     _access(clinic);current=_get('Visit',visit,clinic)
@@ -1044,9 +1079,8 @@ def patient_overview(clinic,visit):
     if captured and getdate(captured['recorded_at'])==getdate():
         values=captured['values'];labels={'systolic':'Blood Pressure (systolic)','diastolic':'Blood Pressure (diastolic)','pulse':'Heart Rate / Pulse','spo2':'SpO2'}
         vitals={'fields':[{'label':labels.get(k,next((o['label'] for o in captured['options'] if o['id']==k),k)),'value':v} for k,v in values.items()]}
-    rooms = [_get('Room', name, clinic) for name in {stage.room for stage in current.stages}]
     return {'visit':_visit_data(current),'patient':patient,'vitals':vitals,'room_vitals':captured,
-            'rooms':[{'name':room.name,'room_number':room.room_number} for room in rooms]}
+            'rooms':_visit_room_rows(current, clinic)}
 
 
 @frappe.whitelist()
@@ -1241,13 +1275,14 @@ def _checkout_documents(doc):
 
 
 @frappe.whitelist()
-def checkout_list(clinic):
+def checkout_list(clinic, date=None):
     _access(clinic); _checkout_access()
-    visits = [v for v in store.records("Visit", {"clinic": clinic, "status": "Completed"})
+    date = getdate(date)
+    visits = [v for v in store.records("Visit", {"clinic": clinic, "status": "Completed", "visit_date": str(date)})
               if _checkout_ready(v) and not v.get("checkout_completed_at")]
-    # Already completed appointments do not need a second reception checkout.
-    rows = [v for v in _visit_rows(visits) if v.get("appointment_status") != "Completed"]
-    return {"visits": sorted(rows, key=lambda v: (str(v["visit_date"]), v["token"])),
+    # Submitted encounters and completed appointments need no further checkout.
+    rows = [v for v in _visit_rows(visits) if v.get("checkout_status") == "Awaiting checkout"]
+    return {"date": str(date), "visits": sorted(rows, key=lambda v: (str(v["visit_date"]), v["token"])),
             "rooms": [{"name": room.name, "room_number": room.room_number}
                       for room in store.records("Room", {"clinic": clinic})]}
 

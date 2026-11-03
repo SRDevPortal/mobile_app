@@ -157,6 +157,7 @@ frappe.provide('mobile_app');
                 this.shell();await this.refresh();
             });
             this.$root.on('change','[data-opd-date]',event=>{this.queueOffset=0;this.queueDate=event.target.value||frappe.datetime.get_today();this.refresh();});
+            this.$root.on('change','[data-checkout-date]',event=>{this.checkoutDate=event.target.value||null;this.refresh();});
             this.$root.on('input change','[data-queue-filter]',event=>{
                 this.queueSearch=this.$root.find('[data-queue-filter="search"]').val()||'';
                 this.queueStatus=this.$root.find('[data-queue-filter="status"]').val()||'';
@@ -215,7 +216,7 @@ frappe.provide('mobile_app');
 
             this.refreshPending=false;
             const serial=++this.serial;
-            const scope=[this.clinic,this.section,this.queueDate,this.queueOffset,this.queueSearch,this.queueStatus].join('|');
+            const scope=[this.clinic,this.section,this.queueDate,this.queueOffset,this.queueSearch,this.queueStatus,this.checkoutDate].join('|');
             this.refreshing=true;
             try{
                 let data;
@@ -235,11 +236,11 @@ frappe.provide('mobile_app');
                     if(result.exc||!result.message)throw new Error('Invalid display response');
                     data=result.message;
                 }else if(this.section==='checkout'){
-                    data=await read('checkout_list',{clinic:this.clinic});
+                    data=await read('checkout_list',{clinic:this.clinic,date:this.checkoutDate||frappe.datetime.get_today()});
                 }else if(this.section==='queue'){
                     data=await read('queue_snapshot',{active_only:0,clinic:this.clinic,date:this.queueDate||frappe.datetime.get_today(),offset:this.queueOffset||0,search:this.queueSearch||'',status:this.queueStatus||''});
                 }else data=await read(this.section==='setup'?'get_setup':'snapshot',{clinic:this.clinic});
-                if(scope!==[this.clinic,this.section,this.queueDate,this.queueOffset,this.queueSearch,this.queueStatus].join('|')){
+                if(scope!==[this.clinic,this.section,this.queueDate,this.queueOffset,this.queueSearch,this.queueStatus,this.checkoutDate].join('|')){
                     this.refreshPending=true;return;
                 }
                 if(serial!==this.serial||!this.visible)return;
@@ -435,7 +436,7 @@ frappe.provide('mobile_app');
                 const stage=v.stages[v.stage_index];
                 return `<tr><td><strong>${esc(v.token)}</strong><small>${esc(v.visit_date)}</small></td><td>${esc(v.patient_name)}${v.priority?'<small class="opd-badge priority">Priority</small>':''}</td><td>${esc(v.route_name||v.department||'')}<small>${esc(v.consultation_doctor_name||v.consultation_doctor||'')}</small></td><td>${esc(stage?.stage||'')}<small>${esc(stage?roomLabel(rooms,stage.room):'')}</small></td><td><span class="opd-badge" data-state="${esc(v.status)}">${esc(v.status)}</span><small>Awaiting checkout</small></td><td>${btn('checkout-patient','Review & Check Out',`data-id="${esc(v.name)}"`)}</td></tr>`;
             }).join('');
-            this.$root.find('.opd-content').html(`<div class="opd-toolbar"><h2>Check Out <span class="opd-count">${visits.length}</span></h2><p>Patients who finished every room in their route and are awaiting reception checkout.</p></div><div class="opd-panel opd-scroll">${rows?`<table class="opd-table"><thead><tr><th>Token</th><th>Patient</th><th>Route / Doctor</th><th>Stage / OPD</th><th>Status</th><th>Actions</th></tr></thead><tbody>${rows}</tbody></table>`:'<div class="opd-empty">No patients awaiting checkout.</div>'}</div>`);
+            this.$root.find('.opd-content').html(`<div class="opd-toolbar"><h2>Check Out <span class="opd-count">${visits.length}</span></h2><p>Patients awaiting reception checkout for the selected visit date.</p><div class="opd-queue-filters"><label>Visit date <input type="date" data-checkout-date aria-label="Checkout visit date" value="${esc(this.data.date||this.checkoutDate||frappe.datetime.get_today())}"></label></div></div><div class="opd-panel opd-scroll">${rows?`<table class="opd-table"><thead><tr><th>Token</th><th>Patient</th><th>Route / Doctor</th><th>Stage / OPD</th><th>Status</th><th>Actions</th></tr></thead><tbody>${rows}</tbody></table>`:'<div class="opd-empty">No patients awaiting checkout for this date.</div>'}</div>`);
         }
         async openCheckout(id){
             return this.openVisit(id, true);

@@ -15,6 +15,7 @@ after_install = [
     "mobile_app.calendar_setup.after_migrate",
     "mobile_app.opd_setup.after_migrate",
     "mobile_app.practitioner_setup.setup_practitioner_diseases",
+    "mobile_app.autosave_settings.after_migrate",
 ]
 after_migrate = [
     "mobile_app.install.ensure_workspace",
@@ -22,6 +23,7 @@ after_migrate = [
     "mobile_app.calendar_setup.after_migrate",
     "mobile_app.opd_setup.after_migrate",
     "mobile_app.practitioner_setup.setup_practitioner_diseases",
+    "mobile_app.autosave_settings.after_migrate",
 ]
 boot_session = "mobile_app.realtime.boot_session"
 
@@ -337,7 +339,10 @@ doc_events.setdefault("Clinic Appointment", {})["before_validate"] = [
     "mobile_app.api.appointment_calendar.normalize_clinic_appointment_status",
 ]
 
-doc_events.setdefault("Healthcare Settings", {})["validate"] = "mobile_app.opd_store.protect_settings"
+doc_events.setdefault("Healthcare Settings", {})["validate"] = [
+    "mobile_app.opd_store.protect_settings",
+    "mobile_app.autosave_settings.validate",
+]
 doc_events.setdefault("Mobile Appointment Workflow", {})["validate"] = "mobile_app.opd_store.protect_workflow"
 
 # Durable token outbox and delivery reconciliation.
