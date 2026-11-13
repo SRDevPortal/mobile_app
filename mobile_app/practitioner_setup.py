@@ -6,6 +6,27 @@ import frappe
 from frappe.custom.doctype.custom_field.custom_field import create_custom_fields
 
 
+def ensure_online_appointments_field():
+    """Repair fresh installs and sites whose one-time patch was already logged."""
+    if not frappe.db.exists("DocType", "Healthcare Practitioner"):
+        return
+    if frappe.get_meta("Healthcare Practitioner", cached=False).has_field(
+        "custom_accept_online_appointments"
+    ):
+        return
+    create_custom_fields({"Healthcare Practitioner": [{
+        "fieldname": "custom_accept_online_appointments",
+        "label": "Accept Online Appointments",
+        "fieldtype": "Check",
+        "insert_after": "status",
+        "default": "0",
+        "hidden": 1,
+        "module": "MobileApp",
+        "description": "Show this practitioner for online consultations in the mobile app.",
+    }]}, update=False)
+    frappe.clear_cache(doctype="Healthcare Practitioner")
+
+
 def ensure_online_charge_field():
     # Existing practitioner prices win. Only bootstrap from directory settings
     # on sites that have never had the shared online-price field.
@@ -29,6 +50,10 @@ def ensure_online_charge_field():
 def setup_practitioner_diseases():
     if not frappe.db.exists("DocType", "Healthcare Practitioner"):
         return
+
+    # This setup runs after installation and every migration. A completed Patch
+    # Log entry does not guarantee that the online switch exists on this site.
+    ensure_online_appointments_field()
 
     # Keep the existing child table and field names when moving from the old app.
     # Reloading the metadata transfers ownership without deleting selected rows.
