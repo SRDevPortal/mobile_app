@@ -80,9 +80,11 @@ def _doc_payload(doc) -> dict[str, Any]:
 
 
 def _mobile_app_user_api_payload(doc) -> dict[str, Any]:
+	from mobile_app.api.profile_image_url import profile_image_url
+
 	data = _doc_payload(doc)
-	path = data.get("image")
-	data["profile_image_url"] = frappe.utils.get_url(path) if path else None
+	data["profile_image_url"] = profile_image_url(doc)
+	data["avatar_display_url"] = data["profile_image_url"]
 	return data
 
 

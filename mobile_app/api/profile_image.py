@@ -8,6 +8,7 @@ import frappe
 from frappe import _
 from frappe.exceptions import AuthenticationError
 from frappe.utils.file_manager import save_file
+from mobile_app.api.profile_image_url import profile_image_url
 
 MAX_IMAGE_BYTES = 8 * 1024 * 1024  # 8 MiB
 
@@ -124,7 +125,7 @@ def upload_profile_image():
 		"success": True,
 		"name": doc.name,
 		"image": path,
-		"profile_image_url": frappe.utils.get_url(path) if path else None,
+		"profile_image_url": profile_image_url(doc),
 	}
 	return out
 
@@ -170,4 +171,4 @@ def set_profile_image_from_url(user_name: str, image_url: str):
 	file_doc = save_file(base, content, doc.doctype, doc.name, is_private=0, df="image")
 	_sync_mobile_app_user_image_field(doc.name, file_doc)
 	doc.reload()
-	return {"success": True, "image": doc.image}
+	return {"success": True, "image": doc.image, "profile_image_url": profile_image_url(doc)}

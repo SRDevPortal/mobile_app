@@ -168,6 +168,7 @@ class TestImageDownload(TestCase):
             self.assertEqual(doc.image,"/files/original.png")
         def synced(*args):
             doc.image="/files/new.png"
-        with patch.object(frappe,"get_doc",return_value=doc), patch.object(dl,"download_image",return_value=(png(),"PNG")), patch.object(profile_image,"save_file",return_value=Mock()), patch.object(profile_image,"_sync_mobile_app_user_image_field",side_effect=synced):
+        with patch.object(frappe,"get_doc",return_value=doc), patch.object(dl,"download_image",return_value=(png(),"PNG")), patch.object(profile_image,"save_file",return_value=Mock()), patch.object(profile_image,"_sync_mobile_app_user_image_field",side_effect=synced), patch.object(profile_image,"profile_image_url",return_value="https://example.com/files/new.png") as display_url:
             result=profile_image.set_profile_image_from_url(doc.name,"https://example.com/image")
-            self.assertEqual(result,{"success":True,"image":"/files/new.png"})
+            self.assertEqual(result,{"success":True,"image":"/files/new.png","profile_image_url":"https://example.com/files/new.png"})
+            display_url.assert_called_once_with(doc)

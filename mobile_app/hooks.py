@@ -66,6 +66,7 @@ doctype_js = {
 	"Mobile App User": [
 		"public/js/mobile_app_clinical_ui.js",
 		"public/js/mobile_app_user_form.js",
+		"public/js/patient_file_links.js",
 	],
 	"Mobile App Appointment": "public/js/mobile_app_appointment.js",
 }
