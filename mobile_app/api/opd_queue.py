@@ -1480,6 +1480,8 @@ def checkout_print(clinic, visit, sections, encounter_modified):
                               ("sr_allopathy_drug_prescription", "sr_allopathy_practitioner")):
             if printable.get(table) and not printable.get(prefix + "_name"):
                 printable.set(prefix + "_name", printable.get(prefix) or "Practitioner not recorded")
+    from mobile_app.checkout_printing import prepare_virtual_selects_for_print
+    prepare_virtual_selects_for_print(printable)
     format_name = doc.meta.default_print_format or "Standard"
     html = frappe.get_print(doc.doctype, doc.name, print_format=format_name, doc=printable)
     return {"html": _checkout_appointment_dates_only(html), "print_format": format_name}

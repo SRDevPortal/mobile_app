@@ -152,6 +152,8 @@ class TestCheckout(unittest.TestCase):
         self.visit=frappe._dict(name="visit", status="Completed", stages=[frappe._dict(state="Completed")], source_doctype=None)
         self.stack.enter_context(patch.object(api,"_get",return_value=self.visit))
         self.doc=Mock(docstatus=0, modified="version-1")
+        self.doc.meta.fields = []
+        self.doc.meta.get_table_fields.return_value = []
         self.stack.enter_context(patch.object(api,"_checkout_encounter",return_value=self.doc))
         self.stack.enter_context(patch.object(api,"_checkout_documents",return_value=[{"id":"prescription"}]))
         self.save=self.stack.enter_context(patch.object(api,"_save"))
