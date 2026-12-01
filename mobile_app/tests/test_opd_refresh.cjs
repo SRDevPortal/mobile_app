@@ -62,5 +62,5 @@ test('checkout renders a date picker even when the selected day is empty',()=>{
  h.portal.renderCheckout();
  assert.match(html,/type="date" data-checkout-date/);
  assert.match(html,/value="2026-10-01"/);
- assert.match(html,/No patients awaiting checkout for this date/);
+ assert.match(html,/No patients waiting for checkout for this date/);
 });

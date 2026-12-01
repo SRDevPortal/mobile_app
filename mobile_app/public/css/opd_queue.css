@@ -335,3 +335,32 @@
 .opd-checkout-drawer .opd-drawer-footer .btn-primary:not(:disabled),
 .opd-checkout-drawer .opd-drawer-footer .opd-drawer-print:not(:disabled),
 .opd-checkout-drawer .opd-drawer-footer .opd-drawer-encounter{cursor:pointer}
+
+/* Checkout tables share queue columns and distinguish status with row colors. */
+.opd-checkout-lists{display:grid;grid-template-columns:minmax(0,1fr);gap:24px}
+.opd-checkout-group{min-width:0;border:1px solid var(--checkout-border);border-radius:12px;background:#fff;overflow:hidden}
+.opd-checkout-waiting{--checkout-bg:#fffbeb;--checkout-hover:#fef3c7;--checkout-border:#f3d28b;--checkout-ink:#854d0e;--checkout-badge:#fef3c7}
+.opd-checkout-done{--checkout-bg:#f0fdf4;--checkout-hover:#dcfce7;--checkout-border:#a7dbc0;--checkout-ink:#166534;--checkout-badge:#dcfce7}
+.opd-checkout-group>header{display:flex;align-items:center;gap:12px;padding:18px 20px;border-bottom:1px solid var(--checkout-border)}
+.opd-checkout-group h3{margin:0;color:var(--checkout-ink);font-size:16px;font-weight:700}
+.opd-checkout-group .opd-count{color:var(--checkout-ink);background:var(--checkout-badge);border-color:var(--checkout-border);flex-shrink:0}
+.opd-checkout-table{width:100%;min-width:1000px;table-layout:fixed}
+.opd-checkout-table tbody .opd-checkout-row>td{background:var(--checkout-bg);border-bottom:1px solid var(--checkout-border);vertical-align:top;overflow-wrap:anywhere;padding:16px 14px}
+.opd-checkout-table tbody .opd-checkout-row:hover>td{background:var(--checkout-hover)}
+.opd-checkout-table tbody .opd-checkout-row:last-child>td{border-bottom:0}
+.opd-checkout-state{display:inline-block;padding:4px 9px;border:1px solid var(--checkout-border);border-radius:20px;background:var(--checkout-badge);color:var(--checkout-ink);font-size:11px;font-weight:600}
+.opd-checkout-row-actions{display:flex;align-items:center;flex-wrap:wrap;gap:6px}
+.opd-checkout-row-actions .opd-btn{margin:0;white-space:nowrap}
+.opd-checkout-group .opd-scroll:focus-visible{outline:2px solid var(--checkout-ink);outline-offset:-2px}
+@media(max-width:600px){.opd-checkout-group>header{padding:14px}.opd-checkout-lists{gap:16px}}
+
+/* Locked encounter shortcuts show an explanation through their hover tooltip. */
+.opd-patient-drawer .opd-drawer-footer button.opd-encounter-locked,
+.opd-manage-dialog .opd-manage-primary .opd-manage-action.opd-encounter-locked{
+    background:#e2e8f0!important;color:#64748b!important;border:1px solid #94a3b8!important;
+    opacity:1!important;cursor:help!important;pointer-events:auto!important;box-shadow:none!important;
+}
+.opd-manage-dialog .opd-manage-primary .opd-encounter-locked>.icon{
+    color:#64748b!important;stroke:#64748b!important;--icon-stroke:#64748b;
+}
+.opd-encounter-locked:focus-visible{outline:2px solid #64748b;outline-offset:3px}

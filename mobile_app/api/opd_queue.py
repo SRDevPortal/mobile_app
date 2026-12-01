@@ -177,6 +177,77 @@ def _route_data(doc):
     return {k: doc.get(k) for k in ('name', 'route_name', 'department', *ROOM_FIELDS, 'booking_labels', 'revision')} | {'steps':_route_steps(doc), 'route_name':doc.get('route_name') or doc.get('department') or doc.name}
 
 
+def _can_revert_checkin(visit):
+    """Only an untouched first-stage queue entry can be reversed."""
+    return bool(visit.status == 'Active' and cint(visit.stage_index) == 0
+        and visit.stages and not visit.get('ever_called')
+        and not visit.get('completed_at') and not visit.get('checkout_completed_at')
+        and all(s.state == ('Waiting' if i == 0 else 'Not Ready')
+            and not any(s.get(k) for k in ('called_at', 'started_at', 'completed_at', 'session'))
+            for i, s in enumerate(visit.stages)))
+
+
+def _historical_call(visit):
+    # Older reroutes could discard a called stage. Consult its durable room audit.
+    rows = frappe.get_all('Version', filters={'ref_doctype': store.SETTINGS,
+        'docname': store.SETTINGS, 'data': ['like', '%' + visit.name + '%']}, pluck='data')
+    for raw in rows:
+        event = (frappe.parse_json(raw) or {}).get('opd_event') or {}
+        if event.get('clinic') != visit.clinic or event.get('operation') != 'room_action':
+            continue
+        response = frappe.parse_json(event.get('response_json') or '{}')
+        audit = response.get('audit') or {}
+        if (response.get('visit') == visit.name or audit.get('affected_visit') == visit.name
+                or (audit.get('next_call') or {}).get('affected_visit') == visit.name):
+            return True
+    return False
+
+
+def _revert_checkin(visit, reason):
+    _require_appointment_operator()
+    if not _can_revert_checkin(visit) or _historical_call(visit):
+        frappe.throw('Check-in can only be reverted before the patient has ever been called or started a route stage.')
+    if _value('Session', {'clinic': visit.clinic, 'current_visit': visit.name}, 'name'):
+        frappe.throw('This patient is already assigned to an active OPD session.')
+    from mobile_app.api import appointment_calendar as cal
+    source = _canonical(visit.source_doctype, visit.source_name) if visit.source_doctype else None
+    if source and (source.docstatus != 0 or not cal._can_read(source,
+            cal._workflow(source.doctype, source.name), cal._context())):
+        frappe.throw('This appointment cannot be reverted.', frappe.PermissionError)
+    if _visit_encounter_statuses([visit]).get(visit.name) in (1, 2):
+        frappe.throw('A submitted or cancelled encounter cannot be reverted.')
+    name = frappe.db.get_value(store.WORKFLOW, {'opd_visit_id': visit.name}, 'name', for_update=True)
+    state = frappe.get_doc(store.WORKFLOW, name, for_update=True)
+    appointment_state = (frappe.get_doc(store.WORKFLOW, cal._key(source.doctype, source.name), for_update=True)
+        if source else state)
+    if state.workflow_status != 'Checked In' or appointment_state.workflow_status != 'Checked In':
+        frappe.throw('The appointment status changed. Refresh and try again.', frappe.TimestampMismatchError)
+    # The mutation event preserves the complete visit, token and actor/reason.
+    # Clearing the queue attachment permits a new visit without reusing its token.
+    snapshot = dict(visit)
+    for field in ['opd_payload', 'opd_queue_status', *store.VISIT_FIELDS.values()]:
+        state.set(field, None)
+    state.workflow_status = 'Approved' if source else 'Pending'
+    state.checked_in_at = None
+    state.save(ignore_permissions=True)
+    if appointment_state.name != state.name:
+        appointment_state.workflow_status = 'Approved'
+        appointment_state.checked_in_at = None
+        appointment_state.save(ignore_permissions=True)
+    appointment_state.add_comment('Comment', text=frappe.utils.escape_html(
+        'Check-in reverted before arrival. Reason: ' + reason.strip()))
+    if source:
+        cal._sync_encounter_status(source, 'Approved')
+    from mobile_app.token_notifications import DT
+    notification = frappe.db.get_value(DT, visit.name, ['name', 'status'], as_dict=True, for_update=True)
+    if notification and notification.status in ('Queued', 'Failed'):
+        frappe.db.set_value(DT, visit.name, {'status': 'Skipped', 'retryable': 0,
+            'last_error': 'Check-in reverted before arrival.'})
+    frappe.publish_realtime('appointment_calendar_updated', user=frappe.session.user, after_commit=True)
+    return {'name': visit.name, 'status': 'Reverted', 'appointment_status': state.workflow_status,
+        'previous_visit': snapshot}
+
+
 def _visit_data(doc, doctors=None, clinics=None, workflows=None, encounter_statuses=None):
     result = {k: doc.get(k) for k in ('name', 'patient', 'patient_name', 'department', 'original_doctor',
         'consultation_doctor', 'visit_date', 'status', 'stage_index', 'priority', 'revision', 'encounter',
@@ -203,6 +274,8 @@ def _visit_data(doc, doctors=None, clinics=None, workflows=None, encounter_statu
         result['checkout_status'] = 'Awaiting checkout'
     else:
         result['checkout_status'] = 'Not ready'
+    result['can_revert_checkin'] = (_can_revert_checkin(doc) and result['checkout_status'] != 'Checked out'
+        and (not doc.source_doctype or result['appointment_status'] == 'Checked In'))
     result['can_complete_appointment'] = bool(_roles() & cal.RECEPTION_ROLES) and bool(
         result['checkout_status'] != 'Checked out' and
         doc.source_doctype and result['appointment_status'] == 'Checked In' and
@@ -705,6 +778,7 @@ def _claim_next(clinic,room,room_session,required=False):
         visit.consultation_doctor = room_session.practitioner
         stage.practitioner = room_session.practitioner
     stage.state, stage.called_at, stage.session = 'Called', now_datetime(), room_session.name
+    visit.ever_called = True
     room_session.current_visit = visit.name
     room_session.call_sequence = cint(_value('Clinic',clinic,'event_sequence')) + 1
     _save(visit)
@@ -764,6 +838,8 @@ def room_action(clinic, request_id, session, expected_version, action, reason=No
 def _reroute_visit(visit, department, doctor):
     route = _route(visit.clinic,department,doctor)
     if any(s.state in ('Called','In Progress') for s in visit.stages): frappe.throw('Release the called/in-progress patient before rerouting.')
+    if any(s.get('called_at') or s.get('started_at') or s.state == 'Completed' for s in visit.stages):
+        visit.ever_called = True
     completed=[s for s in visit.stages if s.state=='Completed']
     completed_ids={s.get('purpose_id') or s.stage for s in completed}
     old={s.get('purpose_id') or s.stage:s for s in visit.stages if s.state!='Completed'}
@@ -790,6 +866,7 @@ def visit_action(clinic, request_id, visit, expected_version, action, reason, de
     _require_reception(); _reason(reason)
     doc = _get('Visit',visit,clinic); _version(doc,expected_version)
     if doc.status != 'Active': frappe.throw('This visit has already ended.')
+    if action == 'revert_checkin': return _revert_checkin(doc, reason)
     stage = doc.stages[doc.stage_index]
     if action == 'reroute': _reroute_visit(doc,route_id or department or doc.get('route_id') or doc.department,doctor or doc.consultation_doctor)
     elif action == 'priority': doc.priority = int(bool(cint(priority))); _save(doc)
@@ -1079,7 +1156,11 @@ def patient_overview(clinic,visit):
     if captured and getdate(captured['recorded_at'])==getdate():
         values=captured['values'];labels={'systolic':'Blood Pressure (systolic)','diastolic':'Blood Pressure (diastolic)','pulse':'Heart Rate / Pulse','spo2':'SpO2'}
         vitals={'fields':[{'label':labels.get(k,next((o['label'] for o in captured['options'] if o['id']==k),k)),'value':v} for k,v in values.items()]}
-    return {'visit':_visit_data(current),'patient':patient,'vitals':vitals,'room_vitals':captured,
+    visit_data = _visit_data(current)
+    if visit_data['can_revert_checkin']:
+        visit_data['can_revert_checkin'] = not (_historical_call(current) or
+            _value('Session', {'clinic': clinic, 'current_visit': current.name}, 'name'))
+    return {'visit':visit_data,'patient':patient,'vitals':vitals,'room_vitals':captured,
             'rooms':_visit_room_rows(current, clinic)}
 
 
@@ -1271,6 +1352,13 @@ def _checkout_documents(doc):
     if diet and doc.get("diet_chart"):
         chart = frappe.get_doc("Diet Chart", doc.diet_chart)
         diet["fields"] = _viewer_record(chart, {"diet_chart_name", "instructions", "allowed_foods", "restricted_foods"})["fields"]
+    if not documents:
+        summary = _viewer_record(deepcopy(doc), {
+            "patient", "patient_name", "practitioner", "practitioner_name",
+            "medical_department", "pe_appointment_date", "appointment_date",
+        })
+        documents = [{"id": "summary", "label": "Encounter Summary",
+                      "fields": [field for field in summary["fields"] if field["value"]]}]
     return documents
 
 
@@ -1279,10 +1367,12 @@ def checkout_list(clinic, date=None):
     _access(clinic); _checkout_access()
     date = getdate(date)
     visits = [v for v in store.records("Visit", {"clinic": clinic, "status": "Completed", "visit_date": str(date)})
-              if _checkout_ready(v) and not v.get("checkout_completed_at")]
-    # Submitted encounters and completed appointments need no further checkout.
-    rows = [v for v in _visit_rows(visits) if v.get("checkout_status") == "Awaiting checkout"]
-    return {"date": str(date), "visits": sorted(rows, key=lambda v: (str(v["visit_date"]), v["token"])),
+              if _checkout_ready(v)]
+    rows = sorted(_visit_rows(visits), key=lambda v: (str(v["visit_date"]), v["token"]))
+    # Keep waiting visits separate so completed patients cannot be checked out twice.
+    return {"date": str(date),
+            "visits": [v for v in rows if v.get("checkout_status") == "Awaiting checkout"],
+            "checked_out_visits": [v for v in rows if v.get("checkout_status") == "Checked out"],
             "rooms": [{"name": room.name, "room_number": room.room_number}
                       for room in store.records("Room", {"clinic": clinic})]}
 
@@ -1298,7 +1388,6 @@ def checkout_details(clinic, visit):
     if not _checkout_ready(current):
         frappe.throw("Finish all required OPD steps before checkout.")
     doc = _checkout_encounter(current)
-    from mobile_app.encounter_checkout_gate import is_ready
     modified = str(doc.modified)
     checked = current.get("checkout_checklist") or []
     if current.get("checkout_encounter_modified") != modified:
@@ -1306,7 +1395,8 @@ def checkout_details(clinic, visit):
     return {"visit": _visit_data(current), "encounter": doc.name, "modified": modified,
             "modified_by": doc.modified_by, "documents": _checkout_documents(doc),
             "checked": checked, "completed_at": current.get("checkout_completed_at"),
-            "manual_save_ready": is_ready(current, doc),
+            "draft_invoice_ready": True,  # Legacy clients: the route check above is sufficient.
+            "manual_save_ready": True,
             "can_submit_checkout": _checkout_submission_allowed(doc)}
 
 
@@ -1329,9 +1419,6 @@ def save_checkout(clinic, request_id, visit, expected_version, encounter_modifie
     current.checkout_reviewed_by = frappe.session.user
     current.checkout_reviewed_at = now_datetime()
     if cint(complete):
-        from mobile_app.encounter_checkout_gate import is_ready
-        if not is_ready(current, doc):
-            frappe.throw("Save the Patient Encounter manually after route completion before completing checkout.")
         if not _checkout_submission_allowed(doc):
             frappe.throw("You are not allowed to submit this encounter through checkout.", frappe.PermissionError)
         if doc.docstatus == 0:
@@ -1346,7 +1433,9 @@ def save_checkout(clinic, request_id, visit, expected_version, encounter_modifie
         if current.source_doctype:
             source = cal._source(current.source_doctype, current.source_name, lock=True)
             state = cal._workflow(source.doctype, source.name)
-            if cal._status(source, state) != "Checked In":
+            # Submission above already makes the calendar report Completed.
+            # Validate the stored check-in workflow before recording checkout.
+            if cal._status(None, state) != "Checked In":
                 frappe.throw("The appointment must be Checked In before checkout.", frappe.TimestampMismatchError)
             workflow = frappe.get_doc(cal.WORKFLOW, state.name)
             workflow.workflow_status = "Completed"

@@ -120,7 +120,11 @@ def _can_read(doc, workflow, context):
 
 
 def _status(doc, workflow):
-    # Clinical source fields never represent an appointment workflow decision.
+    # Submitted encounters are completed even when the older appointment workflow
+    # still says Pending, Approved or Checked In.
+    if doc and doc.doctype == "Patient Encounter" and cint(doc.get("docstatus")) == 1:
+        return "Completed"
+    # Draft clinical fields do not override appointment workflow decisions.
     return LEGACY_STATUSES.get(workflow.get("workflow_status"), workflow.get("workflow_status")) or "Pending"
 
 

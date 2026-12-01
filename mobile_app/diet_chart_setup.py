@@ -6,10 +6,13 @@ import frappe
 from frappe import _
 from frappe.custom.doctype.custom_field.custom_field import create_custom_fields
 
+from mobile_app.item_group_template_setup import ensure_item_group_templates
+
 
 def after_migrate():
     if not frappe.db.exists("DocType", "Diet Chart"):
         return
+    ensure_item_group_templates()
     frappe.reload_doc("mobileapp", "doctype", "diet_chart_item")
     frappe.reload_doc("mobileapp", "doctype", "diet_chart_item_group_template")
     create_custom_fields({

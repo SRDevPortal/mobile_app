@@ -68,19 +68,16 @@ frappe.provide('mobile_app');
             {fieldname:'route_id',label:'Room route',fieldtype:'Select',options:[{value:'',label:''},...setup.routes.map(r=>({value:r.name,label:r.route_name}))],default:context.route_id,description:'Select the rooms this patient will visit.'},
             {fieldname:'doctor',label:'Consultation doctor',fieldtype:'Select',options:[{value:'',label:''},...opts(setup.practitioners.map(p=>({value:p.name,label:p.practitioner_name})))],hidden:!source,default:context.doctor,reqd:!!source},
             {fieldname:'route',fieldtype:'HTML'},
-            {fieldname:'patient',label:'Existing patient',fieldtype:'Link',options:'Patient',default:context.patient,
+            {fieldname:'patient',label:'Existing patient',fieldtype:'Link',options:'Patient',default:context.patient,reqd:1,
                 read_only:!!context.patient,get_query:()=>({query:`${API}.patient_query`,filters:{clinic}})},
-            {fieldname:'new_patient',label:'Register a new patient',fieldtype:'Check',hidden:!!context.patient},
-            {fieldname:'first_name',label:'Patient name',fieldtype:'Data',default:context.patient_name,depends_on:'eval:doc.new_patient',mandatory_depends_on:'eval:doc.new_patient'},
-            {fieldname:'sex',label:'Gender',fieldtype:'Select',options:['',...setup.genders],depends_on:'eval:doc.new_patient',mandatory_depends_on:'eval:doc.new_patient'},
-            {fieldname:'mobile',label:'Mobile number',fieldtype:'Data',depends_on:'eval:doc.new_patient',mandatory_depends_on:'eval:doc.new_patient'},
             {...reasonField,reqd:0,hidden:!source,label:'Reason for changing the booked doctor'}
         ];
         let busy=false;
         const d=new frappe.ui.Dialog({title:(source?'Check in & issue OPD token':'Walk-in check-in')+' - '+setup.clinic_name,fields,primary_action_label:'Issue token',primary_action:async values=>{
             if(busy)return;
+            if(!values.patient){frappe.msgprint('Select an existing patient.');return;}
             let bookingSource=source;
-            if(!bookingSource && values.patient && !values.new_patient){
+            if(!bookingSource && values.patient){
                 const selected=await read('patient_checkin_context',{clinic,patient:values.patient});
                 bookingSource=selected.appointment;
                 context.doctor=selected.doctor;
@@ -96,12 +93,11 @@ frappe.provide('mobile_app');
                 if(assigned.length!==1){frappe.msgprint('Assign one consultation doctor to this route’s consultation room in OPD Setup before issuing a walk-in token.');return;}
                 values.doctor=assigned[0];
             }
-            if(!values.patient && !values.new_patient){frappe.msgprint('Select an existing patient or register a new patient.');return;}
             if(bookingSource && context.doctor!==values.doctor && !values.reason?.trim()){frappe.msgprint('Enter a reason for changing the booked doctor.');return;}
             busy=true;d.disable_primary_action();
             try{
                 const visit=await write('check_in',{clinic,route_id:values.route_id,doctor:values.doctor,
-                    patient:values.new_patient?null:values.patient,patient_details:values.new_patient?{first_name:values.first_name,sex:values.sex,mobile:values.mobile}:null,
+                    patient:values.patient,
                     source_doctype:bookingSource?.source_doctype,source_name:bookingSource?.name,expected_status:bookingSource?.status || 'Approved',reason:values.reason});
                 d.hide();receipt(visit,setup.rooms);done?.();
             }finally{busy=false;d.enable_primary_action();}
@@ -114,7 +110,7 @@ frappe.provide('mobile_app');
         };
         d.fields_dict.patient.df.onchange=async()=>{
             const patient=d.get_value('patient');
-            if(source || !patient || d.get_value('new_patient'))return;
+            if(source || !patient)return;
             const selected=await read('patient_checkin_context',{clinic,patient});
             if(d.get_value('patient')!==patient)return;
             if (!configuredRoute(d.get_value('route_id'))) await d.set_value('route_id',configuredRoute(selected.route_id) || defaultRoute);
@@ -299,7 +295,7 @@ frappe.provide('mobile_app');
                 const initials=name.replace(/^dr[. ]*/i,'').split(/\s+/).filter(Boolean).slice(0,2).map(x=>x[0]).join('').toUpperCase();
                 const photo=String(doctor.image||'');
                 const safePhoto=/^(https?:\/\/|\/(?!\/))/.test(photo);
-                return `<div class="opd-room-doctor"><div class="opd-doctor-avatar"><span>${esc(initials)}</span>${safePhoto?`<img src="${esc(photo)}" alt="${esc(name)}" loading="lazy">`:''}</div><div><strong>${esc(name)}</strong>${doctor.sr_qualification?`<small>${esc(doctor.sr_qualification)}</small>`:''}${doctor.diseases?.length?`<small>${doctor.diseases.map(esc).join(' ? ')}</small>`:''}</div><span class="opd-badge opd-doctor-status">${esc(session?.status||'Available')}</span></div>`;
+                return `<div class="opd-room-doctor"><div class="opd-doctor-avatar"><span>${esc(initials)}</span>${safePhoto?`<img src="${esc(photo)}" alt="${esc(name)}" loading="lazy">`:''}</div><div><strong>${esc(name)}</strong>${doctor.sr_qualification?`<small>${esc(doctor.sr_qualification)}</small>`:''}</div><span class="opd-badge opd-doctor-status">${esc(session?.status||'Available')}</span></div>`;
             }).join('')}</div>`;
         }
         renderRoom(){
@@ -431,30 +427,63 @@ frappe.provide('mobile_app');
             }});d.fields_dict.preview.$wrapper.html(`<table class="opd-table"><thead><tr><th>Token</th><th>Patient</th><th>New rooms</th><th>Result</th></tr></thead><tbody>${rows}</tbody></table>`);d.show();if(!eligible.length)d.disable_primary_action();
         }
         renderCheckout(){
-            const visits=this.data.visits||[],rooms=this.data.rooms||[];
-            const rows=visits.map(v=>{
-                const stage=v.stages[v.stage_index];
-                return `<tr><td><strong>${esc(v.token)}</strong><small>${esc(v.visit_date)}</small></td><td>${esc(v.patient_name)}${v.priority?'<small class="opd-badge priority">Priority</small>':''}</td><td>${esc(v.route_name||v.department||'')}<small>${esc(v.consultation_doctor_name||v.consultation_doctor||'')}</small></td><td>${esc(stage?.stage||'')}<small>${esc(stage?roomLabel(rooms,stage.room):'')}</small></td><td><span class="opd-badge" data-state="${esc(v.status)}">${esc(v.status)}</span><small>Awaiting checkout</small></td><td>${btn('checkout-patient','Review & Check Out',`data-id="${esc(v.name)}"`)}</td></tr>`;
-            }).join('');
-            this.$root.find('.opd-content').html(`<div class="opd-toolbar"><h2>Check Out <span class="opd-count">${visits.length}</span></h2><p>Patients awaiting reception checkout for the selected visit date.</p><div class="opd-queue-filters"><label>Visit date <input type="date" data-checkout-date aria-label="Checkout visit date" value="${esc(this.data.date||this.checkoutDate||frappe.datetime.get_today())}"></label></div></div><div class="opd-panel opd-scroll">${rows?`<table class="opd-table"><thead><tr><th>Token</th><th>Patient</th><th>Route / Doctor</th><th>Stage / OPD</th><th>Status</th><th>Actions</th></tr></thead><tbody>${rows}</tbody></table>`:'<div class="opd-empty">No patients awaiting checkout for this date.</div>'}</div>`);
+            const waiting=this.data.visits||[],checkedOut=this.data.checked_out_visits||[],rooms=this.data.rooms||[];
+            const row=(v,done)=>{
+                const stage=v.stages?.[v.stage_index],status=v.status==='Active'?stage?.state:v.status;
+                return `<tr class="opd-checkout-row"><td><strong>${esc(v.token)}</strong><small>${esc(v.visit_date)}</small></td><td>${esc(v.patient_name)}${v.priority?'<small class="opd-badge priority">Priority</small>':''}</td><td>${esc(v.route_name||v.department||'')}<small>${esc(v.consultation_doctor_name||v.consultation_doctor||'')}</small></td><td>${esc(stage?.stage||'')}<small>${esc(stage?roomLabel(rooms,stage.room):'')}</small></td><td><span class="opd-badge" data-state="${esc(status)}">${esc(status)}</span></td><td><span class="opd-checkout-state">${done?'Checked out':'Waiting for checkout'}</span></td><td><div class="opd-checkout-row-actions">${btn('visit','Open',`data-id="${esc(v.name)}"`)}${btn('print','Print token',`data-id="${esc(v.name)}"`)}${done?'':btn('checkout-patient','Review & Check Out',`data-id="${esc(v.name)}"`,true)}</div></td></tr>`;
+            };
+            const group=(visits,done)=>`<section class="opd-checkout-group ${done?'opd-checkout-done':'opd-checkout-waiting'}" aria-labelledby="${done?'opd-checked-out-title':'opd-waiting-checkout-title'}"><header><h3 id="${done?'opd-checked-out-title':'opd-waiting-checkout-title'}">${done?'Already checked out':'Waiting for checkout'}</h3><span class="opd-count" aria-label="${visits.length} patients">${visits.length}</span></header>${visits.length?`<div class="opd-scroll" role="region" aria-label="${done?'Already checked out':'Waiting for checkout'} patients" tabindex="0"><table class="opd-table opd-checkout-table"><colgroup><col style="width:9%"><col style="width:12%"><col style="width:15%"><col style="width:16%"><col style="width:10%"><col style="width:13%"><col style="width:25%"></colgroup><thead><tr><th scope="col">Token</th><th scope="col">Patient</th><th scope="col">Route / Doctor</th><th scope="col">Stage / OPD</th><th scope="col">Status</th><th scope="col">Checkout</th><th scope="col">Actions</th></tr></thead><tbody>${visits.map(v=>row(v,done)).join('')}</tbody></table></div>`:`<div class="opd-empty">${done?'No patients checked out for this date.':'No patients waiting for checkout for this date.'}</div>`}</section>`;
+            this.$root.find('.opd-content').html(`<div class="opd-toolbar"><h2>Check Out <span class="opd-count">${waiting.length+checkedOut.length}</span></h2><div class="opd-queue-filters"><label>Visit date <input type="date" data-checkout-date aria-label="Checkout visit date" value="${esc(this.data.date||this.checkoutDate||frappe.datetime.get_today())}"></label></div></div><div class="opd-checkout-lists">${group(waiting,false)}${group(checkedOut,true)}</div>`);
         }
         async openCheckout(id){
             return this.openVisit(id, true);
         }
-        mountCheckout(dialog, area, footer, data, clinic, id){
+        watchCheckout(dialog, refresh){
+            let stopped=false,running=false;
+            const check=async()=>{
+                if(stopped||running||document.hidden)return;
+                running=true;
+                try{await refresh();}finally{running=false;}
+            };
+            const changed=event=>{if(event?.doctype==='Patient Encounter')check();};
+            const timer=setInterval(check,5000);
+            window.addEventListener('focus',check);
+            document.addEventListener('visibilitychange',check);
+            frappe.realtime.on('mobile_app_data_changed',changed);
+            const stop=()=>{
+                stopped=true;clearInterval(timer);
+                window.removeEventListener('focus',check);
+                document.removeEventListener('visibilitychange',check);
+                frappe.realtime.off('mobile_app_data_changed',changed);
+                dialog.$wrapper.off('hidden.bs.modal.opdCheckoutWatch',stop);
+            };
+            dialog.$wrapper.on('hidden.bs.modal.opdCheckoutWatch',stop);
+            return stop;
+        }
+        mountCheckout(dialog, area, footer, data, clinic, id, selection=null){
+            dialog._stopCheckout?.();
+            let disposed=false,refreshing=false,submitting=false;
+            const signature=value=>JSON.stringify([value.encounter,value.modified,
+                value.can_submit_checkout,value.completed_at,value.visit.revision,value.documents.map(item=>item.id)]);
+            const refreshCheckout=async(force=false)=>{
+                if(disposed||refreshing||submitting)return;
+                refreshing=true;
+                try{
+                    const latest=await read('checkout_details',{clinic,visit:id});
+                    if(disposed||submitting)return;
+                    if(signature(latest)!==signature(data)){
+                        const selected=data.documents.length?new Set(selectedSections()):null;
+                        completeButton.remove();
+                        this.mountCheckout(dialog,area,footer,latest,clinic,id,selected);
+                    }
+                }catch(error){
+                    if(force&&!disposed)frappe.show_alert({message:'Unable to refresh checkout. Please retry.',indicator:'orange'});
+                }finally{refreshing=false;}
+            };
             const completeButton=$('<button type="button" class="btn btn-primary">Complete Check Out & Submit Encounter</button>').appendTo(footer);
-            area.html(`<header class="opd-checkout-heading"><strong>Current encounter: ${esc(data.encounter)}</strong><span>Last updated: ${esc(moment(data.modified).format("D MMM YYYY, h:mm A"))} by ${esc(data.modified_by)}</span></header><p class="opd-checkout-instruction">Select the details to preview, then click Print.</p><div class="opd-checkout-options">${data.documents.map(item=>`<section class="opd-checkout-option"><label><input type="checkbox" data-checkout-select="${esc(item.id)}" checked><span>${esc(item.label)}</span></label></section>`).join('')||'<p>No prescription, tests, care instructions or doctor notes are recorded in this encounter. Review the encounter before completing.</p>'}</div><p class="opd-checkout-completion-note">Complete Check Out submits the encounter and completes the appointment.</p>`);
+            area.html(`<header class="opd-checkout-heading"><strong>Current encounter: ${esc(data.encounter)}</strong><span>Last updated: ${esc(moment(data.modified).format("D MMM YYYY, h:mm A"))} by ${esc(data.modified_by)}</span></header><p class="opd-checkout-instruction">Select the details to preview, then click Print.</p><div class="opd-checkout-options">${data.documents.map(item=>`<section class="opd-checkout-option"><label><input type="checkbox" data-checkout-select="${esc(item.id)}" ${selection===null||selection.has(item.id)?'checked':''}><span>${esc(item.label)}</span></label></section>`).join('')||'<p>No clinical details are recorded to print. You can complete checkout now that the route is finished.</p>'}</div><p class="opd-checkout-completion-note">Complete Check Out submits the encounter and completes the appointment.</p>`);
             dialog.$wrapper.addClass('opd-checkout-drawer');
             if(!data.can_submit_checkout)area.prepend('<p class="opd-read-note" role="status">Your submission permissions do not allow completing this encounter through checkout.</p>');
-            if(!data.manual_save_ready){
-                const notice=$('<div class="opd-read-note" role="status"><p>Waiting for the doctor to manually save the Patient Encounter after route completion.</p><button type="button" class="opd-btn">Refresh after saving</button></div>').prependTo(area);
-                notice.find('button').on('click',async()=>{
-                    const latest=await read('checkout_details',{clinic,visit:id});
-                    completeButton.remove();
-                    this.mountCheckout(dialog,area,footer,latest,clinic,id);
-                });
-            }
-
             const textValue=field=>esc(field?.type==='Text Editor'?new DOMParser().parseFromString(String(field.value||''),'text/html').body.textContent:String(field?.value??''));
             const medicationTitles={drug_prescription:'Ayurvedic Medications',sr_homeopathy_drug_prescription:'Homeopathy Medications',sr_allopathy_drug_prescription:'Allopathy Medications'};
             const fieldsHTML=fields=>fields.map(field=>{
@@ -472,7 +501,8 @@ frappe.provide('mobile_app');
             const details=$('<section class="opd-encounter-details" aria-label="Read-only encounter details"></section>').insertAfter(area.find('.opd-checkout-heading'));
             details.html(data.documents.map(item=>`<section class="opd-encounter-section"><h3>${esc(item.label)}</h3>${fieldsHTML(item.fields)}</section>`).join(''));
             const missing=[['notes','Clinical Notes'],['diet','Diet Charts'],['prescription','All Medications']].filter(([id])=>!data.documents.some(item=>item.id===id));
-            if(missing.length)area.prepend(`<div class="opd-read-note">${missing.map(([,label])=>`<p><label><input type="checkbox" disabled> ${esc(label)} ? not recorded in this encounter</label></p>`).join('')}</div>`);
+            if(data.documents.some(item=>item.id==='summary'))area.prepend('<p class="opd-read-note">No clinical sections are recorded. You can print the encounter summary and complete checkout now that the route is finished.</p>');
+            else if(missing.length)area.prepend(`<div class="opd-read-note">${missing.map(([,label])=>`<p><label><input type="checkbox" disabled> ${esc(label)} ? not recorded in this encounter</label></p>`).join('')}</div>`);
             const preview=$('<section class="opd-checkout-preview"><h3>Print preview</h3><p role="status"></p><iframe title="Selected encounter details" sandbox="allow-same-origin allow-modals" hidden></iframe><button type="button" class="opd-btn" data-retry-preview hidden>Retry preview</button></section>').appendTo(area);
             const frame=preview.find('iframe')[0];
             const printButton=footer.find('.opd-drawer-print').text('Print').off('click').prop('disabled',true);
@@ -492,28 +522,69 @@ frappe.provide('mobile_app');
                         if(serial!==previewSerial)return;
                         await frame.contentDocument?.fonts?.ready;
                         if(serial!==previewSerial)return;
-                        ready=true;printButton.prop('disabled',!data.manual_save_ready);preview.find('[role="status"]').text(data.manual_save_ready?'':'Save the encounter manually, then click Refresh after saving to enable printing.');
+                        ready=true;printButton.prop('disabled',false);preview.find('[role="status"]').text('');
                     };
                     frame.srcdoc='<!doctype html>'+html.documentElement.outerHTML;frame.hidden=false;
                 }catch(error){if(serial===previewSerial){preview.find('[role="status"]').text('Unable to load preview. Retry or reopen checkout if the encounter changed.');preview.find('[data-retry-preview]').prop('hidden',false);}}
             };
             area.off('change.opdCheckout').on('change.opdCheckout','[data-checkout-select]',updatePreview);
             preview.on('click','[data-retry-preview]',updatePreview);
-            printButton.on('click',()=>{if(ready&&data.manual_save_ready&&!printButton.prop('disabled')){frame.contentWindow.focus();frame.contentWindow.print();}});
-            dialog.$wrapper.on('hidden.bs.modal',()=>{previewSerial++;ready=false;frame.onload=null;});
+            printButton.on('click',()=>{if(ready&&!printButton.prop('disabled')){frame.contentWindow.focus();frame.contentWindow.print();}});
+            const stopWatching=this.watchCheckout(dialog,()=>refreshCheckout());
+            const dispose=()=>{
+                disposed=true;stopWatching();previewSerial++;ready=false;frame.onload=null;
+                dialog.$wrapper.off('hidden.bs.modal.opdCheckoutPreview',dispose);
+            };
+            dialog._stopCheckout=dispose;
+            dialog.$wrapper.on('hidden.bs.modal.opdCheckoutPreview',dispose);
             updatePreview();
             const save=async complete=>{
-                if(complete && (data.completed_at || !data.manual_save_ready || !data.can_submit_checkout || completeButton.prop('disabled')))return;
+                if(complete && (data.completed_at || !data.can_submit_checkout || completeButton.prop('disabled')))return;
                 if(complete&&!await confirm('Submit this Patient Encounter and complete checkout? This can create clinical orders and billing records.'))return;
+                if(disposed)return;
                 const checked=selectedSections();
-                completeButton.prop('disabled',true);area.find('button').prop('disabled',true);
+                submitting=true;completeButton.prop('disabled',true);area.find('button').prop('disabled',true);
                 try{
                     await write('save_checkout',{clinic,visit:id,expected_version:data.visit.revision,encounter_modified:data.modified,checked,complete:complete?1:0});
                     dialog.hide();await this.refresh();
                     frappe.show_alert({message:complete?'Encounter submitted and checkout completed':'Checkout checklist saved',indicator:'green'});
-                }finally{completeButton.prop('disabled',!!data.completed_at||!data.manual_save_ready||!data.can_submit_checkout);area.find('button').prop('disabled',false);}
+                }finally{submitting=false;completeButton.prop('disabled',!!data.completed_at||!data.can_submit_checkout);area.find('button').prop('disabled',false);}
             };
-            completeButton.on('click',()=>save(true)).prop('disabled',!!data.completed_at||!data.manual_save_ready||!data.can_submit_checkout);
+            completeButton.on('click',()=>save(true)).prop('disabled',!!data.completed_at||!data.can_submit_checkout);
+        }
+        encounterButtonState(visit){
+            const encounter=visit.encounter||(visit.source_doctype==='Patient Encounter'?visit.source_name:null);
+            const current=visit.stages?.[visit.stage_index];
+            const started=(visit.status==='Active'&&current?.state==='In Progress')||
+                (visit.status==='Completed'&&visit.stages?.length>0&&visit.stages.every(stage=>stage.state==='Completed'));
+            return {encounter,enabled:!!encounter&&started,started,
+                reason:!started?'The patient has not arrived yet. The encounter will be available once the patient arrives and treatment begins.':
+                    !encounter?'No encounter is linked to this visit.':'Open encounter in a new tab'};
+        }
+        setEncounterButtonAccess(button,enabled,reason){
+            // Keep the control hoverable so its tooltip explains why access is locked.
+            button.prop('disabled',false).attr('aria-disabled',String(!enabled))
+                .toggleClass('opd-encounter-locked',!enabled).attr('title',reason);
+        }
+        watchEncounterAccess(dialog,clinic,id,update){
+            let stopped=false,busy=false;
+            const refresh=async()=>{
+                if(stopped||busy||document.hidden)return;
+                busy=true;
+                try{
+                    const latest=await read('get_visit',{clinic,visit:id});
+                    if(!stopped)update(this.encounterButtonState(latest));
+                }catch(error){/* Keep the current button state until the next successful refresh. */}
+                finally{busy=false;}
+            };
+            const changed=event=>{if(event?.clinic===clinic)refresh();};
+            const stopPolling=this.watchCheckout(dialog,refresh);
+            frappe.realtime.on('opd_queue_changed',changed);
+            const stop=()=>{
+                stopped=true;stopPolling();frappe.realtime.off('opd_queue_changed',changed);
+                dialog.$wrapper.off('hidden.bs.modal.opdEncounterAccess',stop);
+            };
+            dialog.$wrapper.on('hidden.bs.modal.opdEncounterAccess',stop);
         }
         async openVisit(id, checkout=false){
             const clinic=this.clinic;
@@ -553,16 +624,21 @@ frappe.provide('mobile_app');
             const $footer=$('<footer class="opd-drawer-footer"><button type="button" class="opd-drawer-dismiss">Close</button><button type="button" class="opd-drawer-print">Print Token Ticket</button></footer>');
             d.$wrapper.find('.modal-content').append($footer);
             $footer.on('click','.opd-drawer-dismiss',()=>d.hide());
-            if(!checkout && this.section==='room'){
-                const encounter=visit.encounter||(visit.source_doctype==='Patient Encounter'?visit.source_name:null);
-                $footer.find('.opd-drawer-print').text('Open Encounter')
-                    .prop('disabled',!encounter)
-                    .attr('title',encounter?'Open encounter in a new tab':'No encounter is linked to this visit');
-                $footer.on('click','.opd-drawer-print',()=>{
-                    if(encounter)window.open('/app/patient-encounter/'+encodeURIComponent(encounter),'_blank','noopener,noreferrer');
+            if(!checkout){
+                let encounterState=this.encounterButtonState(visit);
+                const encounterButton=this.section==='room'?$footer.find('.opd-drawer-print'):
+                    $('<button type="button" class="opd-drawer-encounter"></button>').insertBefore($footer.find('.opd-drawer-print'));
+                encounterButton.text('Open Encounter');
+                this.setEncounterButtonAccess(encounterButton,encounterState.enabled,encounterState.reason);
+                encounterButton.on('click',()=>{
+                    if(!encounterState.enabled)return;
+                    if(encounterState.enabled)window.open('/app/patient-encounter/'+encodeURIComponent(encounterState.encounter),'_blank','noopener,noreferrer');
                 });
-            }else if(!checkout){
-                $footer.on('click','.opd-drawer-print',()=>{d.hide();receipt(visit,rooms);});
+                this.watchEncounterAccess(d,clinic,id,latest=>{
+                    encounterState=latest;
+                    this.setEncounterButtonAccess(encounterButton,latest.enabled,latest.reason);
+                });
+                if(this.section!=='room')$footer.on('click','.opd-drawer-print',()=>{d.hide();receipt(visit,rooms);});
             }
             if (checkout) {
                 $body.find('.opd-vitals-summary').prev('.opd-drawer-section-title').remove();
@@ -605,6 +681,7 @@ frappe.provide('mobile_app');
         async manageVisit(id){
             const overview=await read('patient_overview',{clinic:this.clinic,visit:id});
             const visit=overview.visit;
+            let encounterState=this.encounterButtonState(visit);
             const patientFields=overview.patient?.fields||[];
             const patientValue=label=>patientFields.find(f=>f.label===label)?.value;
             const sex=patientValue('Sex')||patientValue('Gender');
@@ -619,9 +696,17 @@ frappe.provide('mobile_app');
             d.$wrapper.find('.modal-title').html(`<span class="opd-manage-identity"><strong class="opd-manage-name">${esc(visit.patient_name)}</strong><span class="opd-manage-demographics">UHID: ${esc(visit.patient)}${sex?' &bull; '+esc(sex):''}${age!=null?' &bull; '+age+' Yrs':''}</span></span><span class="opd-manage-token">TOKEN ${esc(visit.token)}</span>`);
             d.fields_dict.detail.$wrapper.html(`<section class="opd-manage-section"><div class="opd-manage-heading"><h3>Visit workflow &amp; OPD stations</h3></div><div class="opd-manage-stages">${visit.stages.map((stage,index)=>`<div class="opd-manage-stage" data-state="${esc(stage.state)}"><span class="opd-manage-stage-icon">${icon(stage.stage==='Vitals'?'heart':stage.stage==='Medical History'?'file':'users')}</span><div class="opd-manage-stage-label"><strong>${esc(stage.stage)}</strong><span class="opd-manage-location"><span class="opd-manage-location-icon" aria-hidden="true">${icon('map')}</span><span class="opd-manage-location-text">${esc(roomLabel(this.data.rooms,stage.room))}</span></span></div>${canManage&&index===visit.stage_index&&stage.state==='On Hold'?`<button type="button" class="opd-manage-state" data-opd="requeue" title="Return this patient to the queue">${icon('primitive-dot')}${esc(stage.state)}</button>`:`<span class="opd-manage-state">${icon('primitive-dot')}${esc(stage.state)}</span>`}</div>`).join('')}</div></section>
                 <section class="opd-manage-section"><h3>Primary actions</h3><div class="opd-manage-primary">${actionButton('patient','Open Patient Record','folder-open','patient')}${visit.encounter?actionButton('encounter','Open Encounter','clipboard','encounter'):(frappe.model.can_create('Patient Encounter')?actionButton('new-encounter','New Clinical Encounter','clipboard','encounter'):'')}</div></section>
-                ${canManage?`<section class="opd-manage-section"><h3>Queue controls</h3><div class="opd-manage-controls">${actionButton('reroute','Change Route / Doctor','change')}${actionButton('priority',visit.priority?'Remove Priority':'Mark Priority','star')}${current.state==='On Hold'?actionButton('requeue','Return to Queue','reply'):''}${actionButton('withdraw','Withdraw Visit','remove','withdraw')}</div></section>`:''}`);
+                ${canManage?`<section class="opd-manage-section"><h3>Queue controls</h3><div class="opd-manage-controls">${actionButton('reroute','Change Route / Doctor','change')}${actionButton('priority',visit.priority?'Remove Priority':'Mark Priority','star')}${current.state==='On Hold'?actionButton('requeue','Return to Queue','reply'):''}${visit.can_revert_checkin&&appointmentOperator()?actionButton('revert_checkin','Revert check-in','reply','withdraw'):''}</div></section>`:''}`);
+            this.setEncounterButtonAccess(d.fields_dict.detail.$wrapper.find('[data-opd="encounter"], [data-opd="new-encounter"]'),
+                encounterState.started,encounterState.reason);
+            this.watchEncounterAccess(d,this.clinic,id,latest=>{
+                encounterState=latest;
+                this.setEncounterButtonAccess(d.fields_dict.detail.$wrapper.find('[data-opd="encounter"], [data-opd="new-encounter"]'),
+                    latest.started,latest.reason);
+            });
             d.fields_dict.detail.$wrapper.on('click','[data-opd]',async e=>{
                 const action=$(e.currentTarget).attr('data-opd');
+                if(['encounter','new-encounter'].includes(action)&&!encounterState.started)return;
                 if(action==='new-encounter'){d.hide();frappe.new_doc('Patient Encounter',{patient:visit.patient,practitioner:visit.consultation_doctor,medical_department:visit.department});return;}
                 if(action==='patient'||action==='encounter'){
                     const doctype=action==='patient'?'patient':'patient-encounter';
@@ -629,13 +714,14 @@ frappe.provide('mobile_app');
                     window.open('/app/'+doctype+'/'+encodeURIComponent(name),'_blank','noopener,noreferrer');
                     return;
                 }
+                if(action==='revert_checkin'&&!await confirm('Revert this mistaken check-in? The patient will leave the OPD queue and the appointment will return to Approved. Check in again when the patient arrives.'))return;
                 let fields=[reasonField];
                 if(action==='reroute'){
                     const setup=await read('get_setup',{clinic:this.clinic});
                     fields=[{fieldname:'route_id',label:'Room route',fieldtype:'Select',options:setup.routes.map(r=>({value:r.name,label:r.route_name})),default:visit.route_id,reqd:1},
                         {fieldname:'doctor',label:'Consultation doctor',fieldtype:'Select',options:setup.practitioners.map(p=>p.name),default:visit.consultation_doctor,reqd:1},reasonField];
                 }
-                frappe.prompt(fields,async values=>{await this.mutate('visit_action',{visit:id,expected_version:visit.revision,action,priority:visit.priority?0:1,...values});d.hide();},'Update visit','Save');
+                frappe.prompt(fields,async values=>{await this.mutate('visit_action',{visit:id,expected_version:visit.revision,action,priority:visit.priority?0:1,...values});d.hide();},action==='revert_checkin'?'Revert check-in':'Update visit',action==='revert_checkin'?'Revert check-in':'Save');
             });d.show();
         }
         async roomAction(action,sessionId){

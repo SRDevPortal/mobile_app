@@ -13,13 +13,8 @@ function setup_appointment_autosave(frm) {
         frappe.get_route()[0] === 'Form' && frappe.get_route()[2] === frm.doc.name &&
         !frm.is_new() && frm.doc.docstatus === 0 && !frm.save_disabled &&
         (frm.doc.sr_encounter_type || '').trim().toLowerCase() === 'appointment';
-    // A deliberate Save must reach the server even if autosave already saved
-    // all edits, so the doctor can approve that version for checkout.
     const originalSave = frm.save.bind(frm);
     frm.save = function (action, ...args) {
-        if ((!action || action === 'Save') && !state.saving && eligible() && !frm.is_dirty()) {
-            frm.dirty();
-        }
         const savedDoc = frm.doc.name;
         return Promise.resolve(originalSave(action, ...args)).then(result => {
             // Reset notifications only after this encounter is successfully saved.

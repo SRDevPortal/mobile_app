@@ -116,12 +116,34 @@ class TestCheckoutList(unittest.TestCase):
         self.assertEqual(reads.count('Mobile App Appointment'), 1)
 
 
+    def test_completed_list_includes_all_completion_sources(self):
+        for source in (None, 'Patient Encounter', 'Mobile App Appointment'):
+            self.visit('submitted-' + str(source), 1, source)
+        self.visit('reception-completed', 0).checkout_completed_at = '2026-11-03 18:00:00'
+        visit = self.visit('appointment-completed', 0, 'Patient Encounter')
+        self.workflows[cal._key(visit.source_doctype, visit.source_name)].workflow_status = 'Completed'
+        self.visit('waiting', 0)
+        result = inspect.unwrap(api.checkout_list)('clinic')
+        self.assertEqual([v['name'] for v in result['visits']], ['waiting'])
+        self.assertEqual(len(result['checked_out_visits']), 5)
+        self.assertTrue(all(v['checkout_status'] == 'Checked out' for v in result['checked_out_visits']))
+
+    def test_both_lists_respect_branch_date_and_completed_route(self):
+        self.visit('selected-waiting', 0, date='2026-10-27')
+        self.visit('selected-done', 1, date='2026-10-27')
+        self.visit('other-branch', 1, date='2026-10-27').clinic = 'other'
+        self.visit('in-progress', 0, date='2026-10-27').status = 'Active'
+        self.visit('today', 1)
+        result = inspect.unwrap(api.checkout_list)('clinic', date='2026-10-27')
+        self.assertEqual([v['name'] for v in result['visits']], ['selected-waiting'])
+        self.assertEqual([v['name'] for v in result['checked_out_visits']], ['selected-done'])
+
+
 class TestCheckout(unittest.TestCase):
     def setUp(self):
         self.stack = ExitStack(); self.addCleanup(self.stack.close)
         self.stack.enter_context(patch.object(frappe, "flags", frappe._dict(), create=True))
         self.checkout_allowed = self.stack.enter_context(patch.object(api, "_checkout_submission_allowed", return_value=True))
-        self.manual_ready = self.stack.enter_context(patch("mobile_app.encounter_checkout_gate.is_ready", return_value=True))
         self.stack.enter_context(patch.object(frappe, "throw", side_effect=frappe.ValidationError))
         self.stack.enter_context(patch.object(api, "_checkout_access"))
         self.stack.enter_context(patch.object(api, "_version"))
@@ -190,12 +212,12 @@ class TestCheckout(unittest.TestCase):
         with self.assertRaises(frappe.ValidationError):self.run_checkout()
         self.doc.submit.assert_not_called()
 
-    def test_checkout_requires_manual_encounter_save(self):
-        self.manual_ready.return_value = False
-        with self.assertRaises(frappe.ValidationError):
-            self.run_checkout()
-        self.doc.submit.assert_not_called()
-        self.save.assert_not_called()
+    def test_route_completion_does_not_require_payment_or_manual_save(self):
+        self.doc.enc_multi_payments = []
+        self.doc.sr_pe_order_items = []
+        self.doc.sr_delivery_type = None
+        self.assertTrue(self.run_checkout(checked=[])["completed"])
+        self.doc.submit.assert_called_once()
 
     def test_checkout_submission_policy_is_enforced(self):
         self.checkout_allowed.return_value = False
@@ -203,3 +225,61 @@ class TestCheckout(unittest.TestCase):
             self.run_checkout()
         self.doc.submit.assert_not_called()
         self.save.assert_not_called()
+
+    def test_print_does_not_require_payment_or_manual_save(self):
+        with patch.object(api, "_access"), patch.object(frappe, "get_print", return_value="<p>Summary</p>") as render:
+            result = inspect.unwrap(api.checkout_print)(clinic="clinic", visit="visit",
+                sections=["prescription"], encounter_modified="version-1")
+        self.assertIn("Summary", result["html"])
+        render.assert_called_once()
+
+    def test_incomplete_route_still_blocks_print_and_details(self):
+        self.visit.stages.append(frappe._dict(state="Waiting"))
+        with patch.object(api, "_access"), patch.object(frappe, "get_print") as render:
+            with self.assertRaises(frappe.ValidationError):
+                inspect.unwrap(api.checkout_print)(clinic="clinic", visit="visit",
+                    sections=["prescription"], encounter_modified="version-1")
+            with self.assertRaises(frappe.ValidationError):
+                inspect.unwrap(api.checkout_details)(clinic="clinic", visit="visit")
+        render.assert_not_called()
+
+    def test_completed_route_unlocks_legacy_clients(self):
+        with patch.object(api, "_access"), patch.object(api, "_visit_data", return_value={}):
+            result = inspect.unwrap(api.checkout_details)(clinic="clinic", visit="visit")
+        self.assertTrue(result["draft_invoice_ready"])
+        self.assertTrue(result["manual_save_ready"])
+
+    def test_checkout_without_any_clinical_documents_is_allowed(self):
+        with patch.object(api, "_checkout_documents", return_value=[]):
+            self.assertTrue(self.run_checkout(checked=[])["completed"])
+        self.doc.submit.assert_called_once()
+
+    def test_submission_still_completes_stored_checked_in_workflow(self):
+        self.visit.source_doctype = "Patient Encounter"
+        self.visit.source_name = "ENC-1"
+        source = frappe._dict(doctype="Patient Encounter", name="ENC-1", docstatus=1)
+        state = frappe._dict(name="workflow", workflow_status="Checked In")
+        workflow = Mock()
+        with patch.object(cal, "_source", return_value=source), patch.object(cal, "_workflow", return_value=state), patch.object(
+                frappe, "get_doc", return_value=workflow), patch.object(cal, "_sync_encounter_status"):
+            self.assertTrue(self.run_checkout()["completed"])
+        self.assertEqual(workflow.workflow_status, "Completed")
+        workflow.save.assert_called_once_with(ignore_permissions=True)
+
+
+class TestCheckoutSummary(unittest.TestCase):
+    def test_empty_clinical_record_offers_permission_filtered_summary(self):
+        fields = [{"fieldname":"patient", "label":"Patient", "type":"Link", "value":"PAT-1"},
+                  {"fieldname":"practitioner", "label":"Doctor", "type":"Link", "value":None}]
+        with patch.object(api, "_viewer_record", side_effect=[{"fields":[]}, {"fields":fields}]) as viewer:
+            result = api._checkout_documents(frappe._dict())
+        self.assertEqual(result, [{"id":"summary", "label":"Encounter Summary", "fields":[fields[0]]}])
+        self.assertIn("patient", viewer.call_args.args[1])
+        self.assertNotIn("enc_multi_payments", viewer.call_args.args[1])
+
+    def test_recorded_clinical_sections_keep_existing_print_options(self):
+        notes = {"fieldname":"notes", "label":"Notes", "type":"Text", "value":"Recorded note"}
+        with patch.object(api, "_viewer_record", return_value={"fields":[notes]}) as viewer:
+            result = api._checkout_documents(frappe._dict())
+        self.assertEqual([item["id"] for item in result], ["notes"])
+        viewer.assert_called_once()
