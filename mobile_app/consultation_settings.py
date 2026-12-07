@@ -16,7 +16,8 @@ def current():
 
 
 def _admin():
-    frappe.only_for('System Manager')
+    from mobile_app.clinical_access import require_settings
+    require_settings()
 
 
 def revision(doc):
@@ -48,7 +49,6 @@ def reveal_client_secret(expected_revision):
     _admin()
     from werkzeug.wrappers import Response
     doc = frappe.get_doc(DT)
-    doc.check_permission('write')
     if revision(doc) != expected_revision:
         frappe.throw('Settings changed. Reopen them before viewing the secret.',frappe.TimestampMismatchError)
     return Response(frappe.as_json({'message':{
@@ -71,7 +71,7 @@ def save_settings(values, expected_revision):
             doc.set(field,data[field])
     if data.get('client_secret') and data['client_secret'] != '********':
         doc.client_secret = data['client_secret']
-    doc.save()
+    doc.save(ignore_permissions=True)
     return get_settings()
 
 
@@ -122,7 +122,7 @@ def disconnect(expected_revision):
         frappe.throw('Settings changed. Reopen them before disconnecting.',frappe.TimestampMismatchError)
     doc.clear_authorization()
     doc.whatsapp_enabled = 0
-    doc.save()
+    doc.save(ignore_permissions=True)
     return get_settings()
 
 

@@ -29,9 +29,13 @@ def authorize_access(g_calendar: str = None, reauthorize: bool = False):
     if not use_site and g_calendar != frappe.conf.get('google_calendar_connection'):
         from frappe.integrations.doctype.google_calendar.google_calendar import authorize_access as original
         return original(g_calendar, reauthorize)
-    frappe.only_for('System Manager')
+    from mobile_app.clinical_access import require_settings
+    require_settings()
     calendar = site_settings if use_site else frappe.get_doc('Google Calendar', g_calendar)
-    calendar.check_permission('write')
+    if use_site:
+        calendar.flags.ignore_permissions = True  # require_settings already checked all three roles
+    else:
+        calendar.check_permission('write')
     settings = site_settings if use_site else calendar.validate()
     if not (calendar.enabled if use_site else calendar.enable):
         frappe.throw('Enable the consultation calendar first.')
@@ -59,7 +63,8 @@ def authorize_access(g_calendar: str = None, reauthorize: bool = False):
 
 @frappe.whitelist()
 def callback(state=None, code=None, error=None, **kwargs):
-    frappe.only_for('System Manager')
+    from mobile_app.clinical_access import require_settings
+    require_settings()
     key = 'consultation_google_oauth:' + (state or '')
     pending = frappe.cache.get_value(key)
     if not pending or pending['user'] != frappe.session.user:
@@ -69,7 +74,10 @@ def callback(state=None, code=None, error=None, **kwargs):
         frappe.throw('Google authorization was not completed. Start again from the consultation calendar.')
     use_site = pending.get('settings_doctype') == DT
     calendar = frappe.get_doc(DT) if use_site else frappe.get_doc('Google Calendar', pending['calendar'])
-    calendar.check_permission('write')
+    if use_site:
+        calendar.flags.ignore_permissions = True  # require_settings already checked all three roles
+    else:
+        calendar.check_permission('write')
     if use_site and revision(calendar) != pending['revision']:
         frappe.throw('Consultation settings changed during authorization. Connect Google again.')
     settings = calendar if use_site else calendar.validate()

@@ -11,15 +11,15 @@ from frappe.utils import cint, getdate, now_datetime
 
 STAGES = ("Vitals", "Medical History", "Doctor Consultation")
 ROOM_FIELDS = ("vitals_room", "history_room", "consultation_room")
-MANAGERS = {"System Manager", "Appointment Manager"}
+MANAGERS = {"System Manager"}
 STAFF = {"OPD Staff", "Appointment Receptionist", "Physician", "Healthcare Practitioner", "Mobile App Doctor"}
-DOCTOR_ROLES = {"Online Appointment Doctor", "Physician", "Healthcare Practitioner", "Mobile App Doctor"}
+DOCTOR_ROLES = {"Appointment Manager", "Online Appointment Doctor", "Physician", "Healthcare Practitioner", "Mobile App Doctor"}
 
 
 def _doctor_only(user=None):
     user = user or frappe.session.user
     roles = set(frappe.get_roles(user)) if user != 'Guest' else set()
-    return user != 'Administrator' and bool(roles & DOCTOR_ROLES) and not bool(roles & MANAGERS)
+    return user != 'Administrator' and bool(roles & DOCTOR_ROLES) and not bool(roles & (MANAGERS | {"Appointment Receptionist"}))
 
 
 def _opd_practitioners(user=None):
@@ -37,6 +37,10 @@ def _doctor_mapped_rooms(clinic, user=None):
 
 
 def _doctor_routes(clinic, user=None):
+    user = user or frappe.session.user
+    if 'Appointment Manager' in set(frappe.get_roles(user)):
+        return [route for route in store.records('Route', {'clinic': clinic})
+            if cint(route.get('enabled', 1))] if _opd_practitioners(user) else []
     mapped = _doctor_mapped_rooms(clinic, user)
     # Match the doctor's actual assignments, never expand through shared rooms.
     return [route for route in store.records('Route', {'clinic': clinic})
@@ -44,6 +48,8 @@ def _doctor_routes(clinic, user=None):
 
 
 def _doctor_rooms(clinic, user=None):
+    if 'Appointment Manager' in set(frappe.get_roles(user or frappe.session.user)):
+        return {r.name for r in store.records('Room', {'clinic': clinic, 'enabled': 1})} if _opd_practitioners(user) else set()
     routed = {step['room'] for route in _doctor_routes(clinic, user) for step in _route_steps(route)}
     return {room.name for room in store.records('Room', {'clinic': clinic, 'enabled': 1}) if room.name in routed}
 
@@ -115,7 +121,8 @@ def _assigned_rooms(clinic):
 
 
 def _branch_admin():
-    return frappe.session.user == 'Administrator' or bool(_roles() & MANAGERS)
+    from mobile_app.clinical_access import can_settings
+    return frappe.session.user == 'Administrator' or bool(_roles() & MANAGERS) or can_settings()
 
 
 def appointment_branch(doctype, name):
@@ -129,6 +136,9 @@ def _access(clinic, display=False):
     doc = _doc("Clinic", clinic)
     if not doc.enabled or frappe.session.user == "Guest": frappe.throw("OPD clinic access denied.", frappe.PermissionError)
     if _branch_admin(): return doc
+    from mobile_app.clinical_access import ROLES
+    if display and _roles() & ROLES: return doc
+    if "Appointment Receptionist" in _roles(): return doc
     if _doctor_only():
         if not display and _assigned_rooms(clinic): return doc
         frappe.throw('Only rooms in your assigned OPD routes are available.', frappe.PermissionError)
@@ -189,9 +199,10 @@ def _mutation(fn):
                 _room_assignment(room, frappe.session.user, data.get('practitioner'))
             if data.get('session'):
                 session = _get('Session', data['session'], clinic)
-                if session.room not in _doctor_mapped_rooms(clinic):
+                allowed_rooms = _doctor_rooms(clinic) if 'Appointment Manager' in _roles() else _doctor_mapped_rooms(clinic)
+                if session.room not in allowed_rooms:
                     frappe.throw('You can only operate your mapped OPD room.', frappe.PermissionError)
-                if session.practitioner and session.practitioner not in _opd_practitioners():
+                if 'Appointment Manager' not in _roles() and session.practitioner and session.practitioner not in _opd_practitioners():
                     frappe.throw('This session is assigned to another doctor.', frappe.PermissionError)
             if data.get('visit'):
                 _get('Visit', data['visit'], clinic)
@@ -393,7 +404,7 @@ def bootstrap(room=None):
         room_clinic=_doc('Room',room).clinic;_access(room_clinic);_get('Room',room,room_clinic)
     return {'clinics': clinics, 'room_clinic':room_clinic, 'branch_admin': _branch_admin(), 'manager': _manager(), 'reception': _reception(), 'user': frappe.session.user,
         'can_online': can_online,
-        'doctor_only': _doctor_only(), 'can_opd': bool(clinics) and not ('OPD Display' in _roles() and not (_roles() & STAFF or _manager() or _doctor_only())),
+        'doctor_only': _doctor_only(), 'can_opd': bool(clinics) and (_reception() or (_doctor_only() and bool(_opd_practitioners()))) and not ('OPD Display' in _roles() and not (_roles() & STAFF or _manager() or _doctor_only())),
         'display_only': 'OPD Display' in _roles() and not (_roles() & STAFF or _manager() or _doctor_only())}
 
 
@@ -804,7 +815,7 @@ def check_in(clinic, request_id, department=None, doctor=None, patient=None, pat
 
 def _session(clinic, name, expected=None, require_controller=True):
     session = _get('Session', name, clinic)
-    if _doctor_only() and session.practitioner and session.practitioner not in _opd_practitioners():
+    if _doctor_only() and 'Appointment Manager' not in _roles() and session.practitioner and session.practitioner not in _opd_practitioners():
         frappe.throw('This session is assigned to another doctor.', frappe.PermissionError)
     if session.status == 'Closed': frappe.throw('This room session has ended.')
     if expected is not None: _version(session, expected)
@@ -813,9 +824,12 @@ def _session(clinic, name, expected=None, require_controller=True):
 
 def _room_assignment(room, user, practitioner):
     if not room.enabled: frappe.throw('This room is disabled.')
-    if _doctor_only(user):
+    if _doctor_only(user) and 'Appointment Manager' not in set(frappe.get_roles(user)):
         if room.name not in _doctor_mapped_rooms(room.clinic, user) or (room.purpose == 'Doctor Consultation' and practitioner not in _opd_practitioners(user)):
             frappe.throw('You can only operate your mapped OPD room as yourself.', frappe.PermissionError)
+    elif _doctor_only(user):
+        if room.name not in _doctor_rooms(room.clinic, user):
+            frappe.throw('Enable OPD appointments on your doctor profile first.', frappe.PermissionError)
     elif not _value('User', user, 'enabled') or not (user == 'Administrator' or set(frappe.get_roles(user)) & (STAFF | MANAGERS)):
         frappe.throw('An enabled OPD staff or manager account is required.', frappe.PermissionError)
     if room.purpose == 'Doctor Consultation' and not any(a.practitioner == practitioner for a in room.assignments):
@@ -1108,8 +1122,9 @@ def _snapshot(clinic, include_visits=True):
         mapped_rooms = _doctor_mapped_rooms(clinic)
         routes = _doctor_routes(clinic)
         for room in rooms:
-            room['assignments'] = [a for a in room['assignments'] if a['practitioner'] in practitioners]
-            room['can_operate'] = room['name'] in mapped_rooms
+            if 'Appointment Manager' not in _roles():
+                room['assignments'] = [a for a in room['assignments'] if a['practitioner'] in practitioners]
+            room['can_operate'] = room['name'] in (_doctor_rooms(clinic) if 'Appointment Manager' in _roles() else mapped_rooms)
             room['route_names'] = [r.get('route_name') or r.get('department') or r.name for r in routes
                 if any(step['room'] == room['name'] for step in _route_steps(r))]
     practitioner_ids = list({a['practitioner'] for room in rooms for a in room['assignments']})

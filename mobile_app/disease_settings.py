@@ -16,7 +16,8 @@ def _revision(names):
 
 
 def _manager():
-    return frappe.session.user == "Administrator" or bool(set(frappe.get_roles()) & {"System Manager", "Appointment Manager"})
+    from mobile_app.clinical_access import can_settings
+    return can_settings()
 
 
 @frappe.whitelist()

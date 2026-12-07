@@ -48,7 +48,7 @@ class TestDoctorDirectoryAccess(unittest.TestCase):
 
     def test_legacy_and_mixed_doctor_roles_cannot_expand_profile_scope(self):
         for roles in (["Physician"], ["Mobile App Doctor"], ["Healthcare Practitioner"],
-                      ["Online Appointment Doctor", "Appointment Agent"]):
+                      ["Online Appointment Doctor", "Agent"]):
             self.roles[self.doctor] = roles
             frappe.set_user(self.doctor)
             self.assertEqual([d["id"] for d in api.list_doctors()["doctors"]], [self.practitioner])

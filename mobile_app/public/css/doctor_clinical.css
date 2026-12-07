@@ -818,3 +818,6 @@ body.ma-calendar-active .modal-footer {position:static;flex-wrap:wrap}
  .ac-online-mode .ac-banner-bio {flex:1 1 160px}
  .ac-online-mode .ac-banner-controls {min-width:0;max-width:100%}
 }
+
+/* A denied request must replace the clinical UI, including its controls. */
+.ac-access-message { padding: 32px; width: 100%; align-self: flex-start; }

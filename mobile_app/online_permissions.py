@@ -18,7 +18,7 @@ def _scope(user=None):
 def doctor_profile_scope(user=None):
     """Return all/own for calendar roles, or None for ordinary DocType access."""
     user, roles, manager = _scope(user)
-    if manager or calendar.ONLINE_MANAGER_ROLE in roles:
+    if manager or calendar.ONLINE_MANAGER_ROLE in roles or "Appointment Receptionist" in roles:
         return "all"
     if roles & (calendar.DOCTOR_ROLES | {calendar.ONLINE_DOCTOR_ROLE}):
         return "own"
@@ -87,6 +87,12 @@ def exception_has_permission(doc, user=None, ptype=None):
 
 def has_permission(doc, user=None, permission_type=None):
     context = _scope(user)
+    if context[1] & {"Appointment Agent", "Appointment Receptionist"}:
+        return None
+    if "Appointment Manager" in context[1] and not context[2] and calendar.ONLINE_MANAGER_ROLE not in context[1]:
+        if calendar._is_online(doc):
+            return None if calendar._doctor(doc)[2] == context[0] and calendar._accepts_online(doc) else False
+        return None
     if (calendar._is_online(doc) and not context[2] and calendar.ONLINE_MANAGER_ROLE not in context[1]
             and context[1] & (calendar.DOCTOR_ROLES | {calendar.ONLINE_DOCTOR_ROLE})
             and not calendar._accepts_online(doc)):
@@ -103,6 +109,16 @@ def has_permission(doc, user=None, permission_type=None):
 
 def _conditions(doctype, user=None):
     context = _scope(user)
+    if context[1] & {"Appointment Agent", "Appointment Receptionist"}:
+        return ""
+    if "Appointment Manager" in context[1] and not context[2] and calendar.ONLINE_MANAGER_ROLE not in context[1]:
+        table = f"`tab{doctype}`"
+        online = f"{table}.sr_encounter_place='Online'" if doctype == 'Patient Encounter' else f"COALESCE({table}.is_online,0)=1"
+        practitioner = f"COALESCE(NULLIF({table}.pe_practitioner,''),{table}.practitioner)" if doctype == 'Patient Encounter' else f"{table}.practitioner_id"
+        own = f"EXISTS (SELECT 1 FROM `tabHealthcare Practitioner` p WHERE p.name={practitioner} AND p.user_id={frappe.db.escape(context[0])} AND p.status='Active' AND p.custom_accept_online_appointments=1)"
+        if doctype != 'Patient Encounter':
+            own = f"({own} OR (COALESCE({practitioner},'')='' AND {table}.doctor_user={frappe.db.escape(context[0])} AND EXISTS (SELECT 1 FROM `tabHealthcare Practitioner` p WHERE p.user_id={table}.doctor_user AND p.status='Active' AND p.custom_accept_online_appointments=1)))"
+        return f"(NOT COALESCE(({online}),0) OR {own})"
     if (not context[2] and calendar.ONLINE_MANAGER_ROLE not in context[1]
             and context[1] & (calendar.DOCTOR_ROLES | {calendar.ONLINE_DOCTOR_ROLE})):
         table = f'`tab{doctype}`'
@@ -141,7 +157,7 @@ def encounter_query(user=None):
 
 def appointment_query(user=None):
     context = _scope(user)
-    if context[1] & calendar.ONLINE_ROLES:
+    if context[1] & (calendar.ONLINE_ROLES | {"Appointment Agent", "Appointment Manager", "Appointment Receptionist"}):
         return _conditions("Mobile App Appointment", user)
     from mobile_app.mobileapp.doctype.mobile_app_appointment.mobile_app_appointment import get_permission_query_conditions
     existing = get_permission_query_conditions(user)

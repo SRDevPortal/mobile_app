@@ -24,3 +24,5 @@ mobile_app.patches.v1_0.add_online_appointments
 mobile_app.patches.v1_0.hide_online_appointments_field
 
 mobile_app.patches.v1_0.remove_unused_consultation_recording
+
+mobile_app.patches.v1_0.update_clinical_role_permissions

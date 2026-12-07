@@ -18,12 +18,15 @@ Linked Clinic Appointments follow Pending -> Draft, Approved -> Confirmed, Check
 
 Assign roles in User -> Roles, then sign out and back in:
 
-- Appointment Manager and System Manager: view all appointments, approve, cancel, assign responsible staff and check in.
-- Appointment Receptionist: view only Approved and Checked In appointments, and check in approved bookings. No approval, cancellation, assignment, new-encounter or source-form controls.
-- Agent / Appointment Agent: view unassigned bookings and their own assignments; take responsibility before approving, cancelling or checking in.
-- Physician / Healthcare Practitioner / Mobile App Doctor: view appointments linked to their practitioner login. No consultation or checkout actions.
+| Role | Calendar and doctors | OPD portal |
+| --- | --- | --- |
+| Appointment Agent | All OPD/online appointments and all doctor profiles | Display access; add Receptionist for queue/setup/checkout |
+| Appointment Manager (doctor role) | Own online appointments when the linked active practitioner accepts online appointments; own profile | When OPD is enabled: My OPD only, all enabled rooms across all enabled routes |
+| Appointment Receptionist | Complete calendar, including all statuses | Queue, My OPD, OPD Setup and Check Out |
 
-Manager access takes precedence over reception. Otherwise reception restrictions take precedence over Agent/doctor roles. Source forms retain their existing Frappe permissions; these calendar roles do not grant general Patient Encounter access. Assignment selection is manager-only and limited to eligible enabled staff. A practitioner without an assigned booking remains visible with zero counts; doctor logins receive only their own practitioner records.
+All three roles grant Patient Encounter and Display access. Encounter online records remain scoped to the doctor's own enabled online appointments for Appointment Manager alone. Roles combine additively: Agent or Receptionist widens calendar access. Settings requires **all three roles together**, checked in the UI and settings APIs. Administrator retains access. No role assignments or practitioner availability flags are changed by migration.
+
+System Manager retains general administrative calendar/OPD access; the Settings rule above still applies to ordinary user accounts. Legacy doctor and online roles remain supported. New role permissions are installed by `setup_clinical_role_permissions` during migration, including the encounter and display grants; ownership hooks protect doctor records.
 
 ## Calendar and filtering
 
@@ -47,7 +50,7 @@ Online approval creates a Google Calendar event with a Meet conference and saves
 
 ### Configure each Frappe site
 
-As a System Manager, open **Doctor Clinical ? Settings ? Online consultations ? Configure online consultations**. Each Frappe site's `Online Consultation Settings` Single DocType stores its own account, OAuth client, meeting preferences and WhatsApp template. Client secrets and refresh tokens use Frappe encrypted password storage; the normal settings response never returns them. A separate System Manager-only POST action can reveal the Client Secret on request with a no-store response; refresh tokens are never returned. Doctors cannot access these settings.
+As Administrator or a user with all three appointment roles, open **Doctor Clinical ? Settings ? Online consultations ? Configure online consultations**. Each Frappe site's `Online Consultation Settings` Single DocType stores its own account, OAuth client, meeting preferences and WhatsApp template. Client secrets and refresh tokens use Frappe encrypted password storage; the normal settings response never returns them. A separate System Manager-only POST action can reveal the Client Secret on request with a no-store response; refresh tokens are never returned. Doctors cannot access these settings.
 
 1. Enter this site's public HTTPS URL and the Google account that should own its meetings.
 2. In that account's Google Cloud project, enable Google Calendar API and Google Meet REST API. Configure the OAuth consent screen, create a Web application OAuth client and register the exact redirect URI displayed in the settings dialog. For a Testing OAuth app, add the intended Google account as a test user; use a suitable production OAuth configuration for ongoing operation.

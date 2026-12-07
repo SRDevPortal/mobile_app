@@ -25,10 +25,19 @@
         return `<span class="ac-status-mark ${statusClass(status)}" aria-hidden="true"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${shapes[status] || shapes.Pending}</svg></span>`;
     };
     const activeRoute = () => frappe.get_route()[0] === "doctor-clinical";
+    const accessDenied = error => [401, 403].includes(error?.status) ||
+        ["PermissionError", "AuthenticationError"].includes(error?.responseJSON?.exc_type || error?.exc_type);
+    const showAccessMessage = ($target, denied) => {
+        $target.empty().append($('<div class="ac-access-message" role="alert">').append(
+            $('<h3>').text(denied ? __('Access denied') : __('Unable to check access')),
+            $('<p>').text(denied ? __('Your current login does not have access to this appointment screen.') : __('Please reload to check your appointment access again.')),
+            $('<button type="button" class="btn btn-default">').text(__('Reload')).on('click', () => window.location.reload())
+        ));
+    };
     const zoomLevels = [50, 75, 100, 125, 150, 200];
 
     class AppointmentCalendar {
-        constructor(wrapper) {
+        constructor(wrapper, access) {
             this.wrapper = wrapper;
             this.page = frappe.ui.make_app_page({parent: wrapper, title: __("Appointment Calendar"), single_column: true});
             $(wrapper).addClass("ma-calendar-page");
@@ -49,9 +58,11 @@
             this.request = 0; this.detailRequest = 0; this.colors = {};
             this.canCreate = frappe.model.can_create("Patient Encounter");
             const roles = frappe.user_roles || [];
-            this.ownOnlineAppointments = frappe.session.user !== "Administrator" && roles.some(r => ["Online Appointment Doctor", "Mobile App Doctor", "Physician", "Healthcare Practitioner"].includes(r)) && !roles.some(r => ["System Manager", "Appointment Manager", "Online Appointment Manager"].includes(r));
+            this.canSettings = Boolean(access.can_settings);
+            this.sharedTools = Boolean(access.shared_tools);
+            this.ownOnlineAppointments = Boolean(access.doctor_only);
             const calendarRoles = ["System Manager", "Appointment Manager", "Appointment Receptionist", "OPD Staff", "Agent", "Appointment Agent", "Physician", "Healthcare Practitioner", "Mobile App Doctor"];
-            this.onlineOnly = frappe.session.user !== "Administrator" && roles.some(r => ["Online Appointment Doctor", "Online Appointment Manager"].includes(r)) && !roles.some(r => calendarRoles.includes(r));
+            this.onlineOnly = this.ownOnlineAppointments || frappe.session.user !== "Administrator" && roles.some(r => ["Online Appointment Doctor", "Online Appointment Manager"].includes(r)) && !roles.some(r => calendarRoles.includes(r));
             this.opdOnly = (frappe.user_roles || []).includes("OPD Staff") && !(frappe.user_roles || []).some(r => ["System Manager","Appointment Manager","Appointment Receptionist","Agent","Appointment Agent","Physician","Healthcare Practitioner","Mobile App Doctor","Online Appointment Doctor","Online Appointment Manager"].includes(r));
             if (this.opdOnly) this.section = "opd";
             this.render();
@@ -62,13 +73,14 @@
             this.canOPD = false;
             this.canOnline = !this.ownOnlineAppointments && !this.opdOnly;
             this.$root.find('[data-action="opd"]').toggle(this.canOPD);
-            this.$root.find('[data-action="settings"], [data-action="online"]').toggle(!this.opdOnly);
+            this.$root.find('[data-action="settings"]').toggle(this.canSettings);
             this.$root.find('[data-action="online"], [data-channel="Online"]').toggle(this.canOnline);
             this.bind();
             $(window).off("focus.appointmentCalendarIdentity").on("focus.appointmentCalendarIdentity", () => {
                 if (activeRoute()) {this.checkSessionUser();this.refreshOnlineAccess();}
             });
             this.opdAccessReady = frappe.xcall('mobile_app.api.opd_queue.bootstrap').then(boot=>{
+                if (this.accessBlocked) return;
                 this.canOPD = Boolean(boot.can_opd);
                 this.applyOnlineAccess(Boolean(boot.can_online));
                 this.canSetBranch = Boolean(boot.reception);
@@ -86,7 +98,7 @@
             this.calendarResizeObserver = new ResizeObserver(() => {
                 cancelAnimationFrame(this.calendarResizeFrame);
                 this.calendarResizeFrame = requestAnimationFrame(() => {
-                    if (activeRoute() && !["online", "doctors", "opd", "settings"].includes(this.section)) {
+                    if (!this.accessBlocked && activeRoute() && !["online", "doctors", "opd", "settings"].includes(this.section)) {
                         const height = this.height();
                         if (this.$cal.fullCalendar("option", "height") !== height) this.$cal.fullCalendar("option", "height", height);
                     }
@@ -97,10 +109,12 @@
                 this.$root.find('[data-action="calendar"], [data-action="encounters"], [data-action="opd"], [data-action="settings"], [data-action="new"], [data-action="display"]').hide();
                 if (frappe.get_route()[1] !== 'room') this.switchSection(this.canOnline ? "online" : "doctors");
             }
+            this.$root.find('[data-action="settings"]').toggle(this.canSettings);
+            if (this.sharedTools) this.$root.find('[data-action="encounters"], [data-action="display"]').show();
             if (this.opdOnly) { this.$root.find('[data-action="calendar"], [data-action="doctors"], [data-action="encounters"]').hide(); this.switchSection("opd"); }
             mobile_app.realtime.watch("calendar", ["Mobile App Appointment", "Patient Encounter",
                 "Mobile Appointment Workflow", "Healthcare Practitioner", "Patient", "Clinic Appointment"],
-                () => activeRoute() && $(this.wrapper).is(":visible"),
+                () => !this.accessBlocked && activeRoute() && $(this.wrapper).is(":visible"),
                 () => {
                     this.refreshOnlineAccess();
                     if (this.loading || this.mutating) return false;
@@ -112,16 +126,35 @@
                     return message.calendar_dates.some(date => start <= date && date < end);
                 });
         }
+        denyAccess() {
+            if (this.accessBlocked) return;
+            this.accessBlocked = true;
+            this.hide();
+            this.calendarResizeObserver?.disconnect();
+            cancelAnimationFrame(this.calendarResizeFrame);
+            this.rows = []; this.doctors = []; this.selected = null;
+            this.revisions?.clear(); this.hasLoadedData = false;
+            this.$cal.fullCalendar("removeEvents");
+            this.$root.off();
+            showAccessMessage(this.$root, true);
+        }
         async refreshOnlineAccess() {
-            if (this.onlineAccessLoading) return;
+            if (this.accessBlocked || this.onlineAccessLoading) return;
             this.onlineAccessLoading = true;
             try {
                 const access = await frappe.xcall(`${API}.get_online_access`);
+                this.canSettings = Boolean(access.can_settings);
+                this.$root.find('[data-action="settings"]').toggle(this.canSettings);
+                if (!this.canSettings && this.section === 'settings') this.switchSection(this.onlineOnly ? 'doctors' : 'calendar');
                 this.applyOnlineAccess(Boolean(access.can_online));
-            } catch(error) {if(this.ownOnlineAppointments)this.applyOnlineAccess(false);}
+            } catch(error) {
+                if (accessDenied(error)) this.denyAccess();
+                else if(this.ownOnlineAppointments)this.applyOnlineAccess(false);
+            }
             finally {this.onlineAccessLoading=false;}
         }
         applyOnlineAccess(allowed) {
+            if (this.accessBlocked) return;
             this.canOnline = allowed && !this.opdOnly;
             this.$root.find('[data-action="online"], [data-channel="Online"]').toggle(this.canOnline);
             if (!this.canOnline) {
@@ -450,7 +483,8 @@
             if (this.selected && this.selected.date >= section.start && this.selected.date < section.end &&
                 !data.appointments.some(row => row.id === this.selected.id)) this.close();
             this.receptionOnly = Boolean(data.reception_only);
-            this.$root.find('[data-action="new"], [data-action="encounters"]').prop("hidden", this.receptionOnly);
+            this.$root.find('[data-action="new"]').prop("hidden", this.receptionOnly);
+            this.$root.find('[data-action="encounters"]').prop("hidden", this.receptionOnly && !this.sharedTools);
             this.$root.find(".ac-main > .ac-topbar .ac-subtitle").text(this.section === "online" ? (this.ownOnlineAppointments ? "Your online appointments" : "Online appointments grouped by doctor") : this.receptionOnly ? "Approved appointments and completed check-ins" : "Bookings, approvals and patient queue");
             if (this.receptionOnly && !["All", "Approved", "Checked In", "Completed"].includes(this.queue)) this.queue = "All";
             this.$root.find(".ac-timezone").text(data.timezone);
@@ -481,6 +515,7 @@
 
         }
         async fetch(force = false, background = false) {
+            if (this.accessBlocked) return;
             if (["doctors", "opd", "settings"].includes(this.section)) return;
             if (!this.range || !activeRoute() || !$(this.wrapper).is(":visible")) return;
             const {start, end} = this.range;
@@ -536,10 +571,10 @@
                 if (completed && this.selected && !this.mutating) this.open(this.selected, true);
             } catch (e) {
                 if (serial !== this.request) return;
+                if (accessDenied(e)) { this.denyAccess(); return; }
                 this.drawing = false; this.loading = false; this.loadError = true;
                 const failure = e?.responseJSON?.exc_type === "QueryTimeoutError" ? "The database stopped a slow appointment query." :
                     e?.statusText === "timeout" ? "The calendar server did not respond within 45 seconds." :
-                    [401, 403].includes(e?.status) ? "Your session or appointment permissions do not allow this request." :
                     e?.status >= 500 ? `The calendar server returned an error (HTTP ${e.status}).` :
                     "The calendar request failed. Check the connection or server logs.";
                 // Slow background work is quiet; a real failure is still visible and retryable.
@@ -752,7 +787,7 @@
             list.scrollTop=anchor&&list.contains(anchor)?list.scrollTop+anchor.getBoundingClientRect().top-list.getBoundingClientRect().top-offset:oldTop;
         }
         async open(record, quiet = false) {
-            if (!record) return;
+            if (this.accessBlocked || !record) return;
             this.stopWhatsAppProgress();
 
             this.date = moment(record.date);
@@ -973,6 +1008,7 @@
             } catch (error) { /* Frappe presents the server validation message. */ } finally {this.mutating = false;if (this.selected) this.renderDetail(this.selected);this.fetch(true);}
         }
         switchSection(section) {
+            if (this.accessBlocked || (section === "settings" && !this.canSettings)) return;
             if(section==='online'&&!this.canOnline)section=this.canOPD?'opd':'doctors';
             if(section !== "online") {this.stopWhatsAppProgress();}
             if (section === 'opd' && !this.canOPD) return;
@@ -1069,6 +1105,7 @@
             if(action==='disease-delete') return frappe.confirm(`Delete ${esc(name)}?`,()=>save('delete',name));
         }
         async showSettings() {
+            if (!this.canSettings || this.accessBlocked) return;
             this.$settings.html('<header class="ac-topbar"><div><h1>Settings</h1><span class="ac-subtitle">Online consultations, diseases, branches and WhatsApp</span></div></header><div class="ac-settings-content"><p role="status">Loading settings...</p></div>');
             try {
                 const boot=await frappe.xcall('mobile_app.api.opd_queue.bootstrap');
@@ -1078,7 +1115,7 @@
                 const selected=boot.clinics.some(c=>c.name===this.opd.clinic)?this.opd.clinic:boot.clinics[0]?.name;
                 const button=(action,label)=>`<button class="ac-btn" data-setting="${action}">${label}</button>`;
                 this.$settings.find('.ac-settings-content').html(`
-                    ${(frappe.session.user==='Administrator'||(frappe.user_roles||[]).includes('System Manager'))?`<section class="dd-about"><h3>Online consultations</h3><p>Configure this site's Google account, meeting access and patient WhatsApp template.</p>${button('online-consultation','Configure online consultations')}</section>`:''}
+                    ${this.canSettings?`<section class="dd-about"><h3>Online consultations</h3><p>Configure this site's Google account, meeting access and patient WhatsApp template.</p>${button('online-consultation','Configure online consultations')}</section>`:''}
                     <section class="dd-about"><h3>Disease list</h3><p>Create the diseases available for selection in each doctor's profile.</p>
                     ${this.diseaseCatalogue.can_manage?'<label for="mobile-disease-name">Disease name</label><input id="mobile-disease-name" class="form-control" maxlength="140" placeholder="Enter a disease name">'+button('disease-add','Add disease'):''}
                     <div role="list">${this.diseaseCatalogue.names.map((name,index)=>`<div role="listitem" style="display:flex;align-items:center;gap:12px;margin-top:12px"><span style="flex:1">${esc(name)}</span>${this.diseaseCatalogue.can_manage?`<button class="ac-btn" data-setting="disease-rename" data-index="${index}">Rename</button><button class="ac-btn" data-setting="disease-delete" data-index="${index}">Delete</button>`:''}</div>`).join('')||'<p>No diseases yet. Add the first disease above.</p>'}</div></section>
@@ -1089,9 +1126,10 @@
             }
         }
         show() {
+            if (this.accessBlocked) return;
             this.refreshOnlineAccess();
             const route=frappe.get_route();
-            if(route[1]==='settings' && (frappe.session.user==='Administrator'||(frappe.user_roles||[]).includes('System Manager')) && this.section!=='settings') this.switchSection('settings');
+            if(route[1]==='settings' && this.canSettings && this.section!=='settings') this.switchSection('settings');
             if(route[1]==='room' && route[2]){
                 this.opd.selectedRoom=route[2];this.opd.section='room';
                 if(this.section!=='opd')this.switchSection('opd');
@@ -1124,9 +1162,21 @@
             document.body.classList.remove("ma-calendar-active");
         }
     }
-    frappe.pages["doctor-clinical"].on_page_load = wrapper => {
+    frappe.pages["doctor-clinical"].on_page_load = async wrapper => {
+        // Authorize before rendering a cached Desk page or starting any calendar requests.
+        const $body = $(wrapper).find('.layout-main-section');
+        const $target = $body.length ? $body : $(wrapper);
+        $target.html('<p role="status">Checking appointment access...</p>');
+        let access;
+        try {
+            access = (await $.ajax({url: `/api/method/${API}.get_online_access`, dataType: 'json'})).message;
+        } catch (error) {
+            showAccessMessage($target, accessDenied(error));
+            return;
+        }
+        $target.empty();
         frappe.require(["/assets/frappe/js/lib/fullcalendar/fullcalendar.min.css","/assets/frappe/js/lib/fullcalendar/fullcalendar.min.js","/assets/mobile_app/css/doctor_clinical.css","/assets/mobile_app/js/doctor_directory.js","/assets/mobile_app/css/opd_queue.css","/assets/mobile_app/js/opd_queue.js"],()=>{
-            wrapper.appointment_calendar = new AppointmentCalendar(wrapper);
+            wrapper.appointment_calendar = new AppointmentCalendar(wrapper, access);
             if(activeRoute()) wrapper.appointment_calendar.show();
         });
     };

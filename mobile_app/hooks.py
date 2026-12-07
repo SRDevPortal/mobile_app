@@ -86,6 +86,7 @@ override_whitelisted_methods = {
 }
 
 has_permission = {
+    "Online Consultation Settings": "mobile_app.clinical_access.settings_has_permission",
 	"Mobile App User": "mobile_app.mobileapp.doctype.mobile_app_user.mobile_app_user.has_permission",
     "Mobile App Appointment": "mobile_app.online_permissions.has_permission",
     "Patient Encounter": "mobile_app.online_permissions.has_permission",

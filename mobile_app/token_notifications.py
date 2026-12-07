@@ -123,6 +123,8 @@ def deliver(name):
 
 @frappe.whitelist()
 def settings(clinic):
+    from mobile_app.clinical_access import require_settings
+    require_settings()
     from mobile_app.api.opd_queue import _access, _branch_admin
     _access(clinic)
     if not _branch_admin(): frappe.throw("Branch administrator required.", frappe.PermissionError)

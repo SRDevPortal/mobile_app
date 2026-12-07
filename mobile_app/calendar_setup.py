@@ -9,6 +9,7 @@ def after_migrate():
     for role in ("Appointment Agent", "Appointment Manager", "Appointment Receptionist"):
         if not frappe.db.exists("Role", role):
             frappe.get_doc({"doctype": "Role", "role_name": role, "desk_access": 1}).insert(ignore_permissions=True)
+    setup_clinical_role_permissions()
     setup_calendar_indexes()
     setup_encounter_status()
     frappe.clear_cache()
@@ -96,3 +97,41 @@ def setup_calendar_indexes():
             frappe.db.add_index("Patient Encounter", fields, "appointment_calendar_dates")
     if frappe.db.exists("DocType", "Mobile App Appointment"):
         frappe.db.add_index("Mobile App Appointment", ["appointment_date"], "appointment_calendar_date")
+
+
+def setup_clinical_role_permissions():
+    """Install grants for the three operational roles; hooks enforce row scope."""
+    from frappe.permissions import add_permission, update_permission_property
+    from mobile_app.clinical_access import ROLES
+    grants = {
+        "Patient Encounter": ("read", "write", "create", "submit", "print"),
+        "Patient": ("read", "select"),
+        "Healthcare Practitioner": ("read", "write", "select"),
+        "Practitioner Schedule": ("read", "write", "create", "select"),
+        "Doctor Availability Exception": ("read", "write", "create", "delete"),
+    }
+    # Configuration is exposed only through APIs that require all three roles.
+    # A per-role Single DocType grant would also expose generic get_single_value.
+    frappe.db.delete("Custom DocPerm", {"parent": "Online Consultation Settings", "role": ["in", list(ROLES)]})
+    frappe.clear_cache(doctype="Online Consultation Settings")
+    for role in sorted(ROLES):
+        if not frappe.db.exists("Role", role):
+            frappe.get_doc({"doctype": "Role", "role_name": role, "desk_access": 1}).insert(ignore_permissions=True)
+        for doctype, rights in grants.items():
+            if not frappe.db.exists("DocType", doctype):
+                continue
+            if not frappe.db.exists("Custom DocPerm", {"parent": doctype, "role": role, "permlevel": 0, "if_owner": 0}):
+                add_permission(doctype, role)
+            for right in rights:
+                update_permission_property(doctype, role, 0, right, 1)
+            frappe.clear_cache(doctype=doctype)
+    for name in ("doctor-clinical", "opd-display"):
+        if not frappe.db.exists("Page", name):
+            continue
+        page = frappe.get_doc("Page", name)
+        existing = {row.role for row in page.roles}
+        for role in sorted(ROLES - existing):
+            page.append("roles", {"role": role})
+        page.db_update()
+        page.update_children()
+    frappe.clear_cache()

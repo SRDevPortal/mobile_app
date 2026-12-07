@@ -41,7 +41,7 @@ class TestOnlineAppointmentAccess(unittest.TestCase):
         self.assertFalse(result['can_online'])
         self.assertEqual(result['appointments'],[])
         self.assertFalse(result['doctors'][0]['accepts_online_appointments'])
-        for roles in ([api.ONLINE_DOCTOR_ROLE], [api.ONLINE_DOCTOR_ROLE,'Appointment Agent','Appointment Receptionist']):
+        for roles in ([api.ONLINE_DOCTOR_ROLE], [api.ONLINE_DOCTOR_ROLE,'Agent']):
             self.roles[self.doctor]=roles
             with self.assertRaises(frappe.PermissionError):api.get_appointment('Mobile App Appointment',self.name)
             with self.assertRaises(frappe.PermissionError):api.update_appointment('Mobile App Appointment',self.name,'approve','Pending')
@@ -114,8 +114,8 @@ class TestOnlineAppointmentAccess(unittest.TestCase):
             result = api.update_appointment("Mobile App Appointment", self.foreign, action, before)
             self.assertEqual(result["status"], after)
 
-    def test_agent_or_reception_role_cannot_expand_doctor_online_access(self):
-        for extra in ("Agent", "Appointment Agent", "Appointment Receptionist"):
+    def test_legacy_agent_role_cannot_expand_doctor_online_access(self):
+        for extra in ("Agent",):
             self.roles[self.doctor] = [api.ONLINE_DOCTOR_ROLE, extra]
             frappe.set_user(self.doctor)
             self.assertNotIn(self.foreign, {r["name"] for r in self.listed()["appointments"]})

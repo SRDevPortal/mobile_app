@@ -285,7 +285,7 @@ class TestOPDQueue(unittest.TestCase):
     def test_legacy_doctor_roles_are_scoped_but_managers_retain_access(self):
         user = self.opd_doctor_user()
         frappe.set_user(user)
-        for role in api.DOCTOR_ROLES:
+        for role in api.DOCTOR_ROLES - {'Appointment Manager'}:
             self.roles[user]=[role]
             self.assertEqual(api._assigned_rooms(self.clinic),{self.rooms[n] for n in ('1','4','6')})
             self.assertFalse(api._manager())

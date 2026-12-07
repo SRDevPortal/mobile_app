@@ -11,11 +11,11 @@ from frappe.utils import getdate, get_time, now_datetime, cint
 WORKFLOW = "Mobile Appointment Workflow"
 SOURCES = ("Patient Encounter", "Mobile App Appointment")
 AGENT_ROLES = {"Agent", "Appointment Agent"}
-DOCTOR_ROLES = {"Physician", "Healthcare Practitioner", "Mobile App Doctor"}
+DOCTOR_ROLES = {"Appointment Manager", "Physician", "Healthcare Practitioner", "Mobile App Doctor"}
 ONLINE_DOCTOR_ROLE = "Online Appointment Doctor"
 ONLINE_MANAGER_ROLE = "Online Appointment Manager"
 ONLINE_ROLES = {ONLINE_DOCTOR_ROLE, ONLINE_MANAGER_ROLE}
-MANAGER_ROLES = {"System Manager", "Appointment Manager"}
+MANAGER_ROLES = {"System Manager", "Appointment Agent"}
 RECEPTION_ROLE = "Appointment Receptionist"
 RECEPTION_ROLES = {RECEPTION_ROLE, "OPD Staff"}
 TRANSITIONS = {
@@ -25,7 +25,7 @@ TRANSITIONS = {
     "check_in": (("Approved",), "Checked In"),
 }
 LEGACY_STATUSES = {"Rejected": "Cancelled", "In Consultation": "Checked In", "Completed": "Completed"}
-DOCTOR_CHANGE_ROLES = {"Appointment Agent", "Appointment Manager", ONLINE_MANAGER_ROLE}
+DOCTOR_CHANGE_ROLES = {"Appointment Agent", ONLINE_MANAGER_ROLE}
 APPOINTMENT_STATUS_FIELD = "custom_appointment_status"
 RESCHEDULE_DATE_FIELD = "custom_reschedule_date"
 _CALENDAR_RESCHEDULE = object()
@@ -52,7 +52,7 @@ def _online_only(context):
 
 def _can_access_online(context):
     user, roles, manager = context
-    if manager or ONLINE_MANAGER_ROLE in roles:
+    if manager or ONLINE_MANAGER_ROLE in roles or "Appointment Receptionist" in roles:
         return True
     if roles & (DOCTOR_ROLES | {ONLINE_DOCTOR_ROLE}):
         return bool(frappe.db.exists('Healthcare Practitioner', {
@@ -62,7 +62,13 @@ def _can_access_online(context):
 
 @frappe.whitelist()
 def get_online_access():
-    return {'can_online': _can_access_online(_context())}
+    from mobile_app.clinical_access import can_settings, ROLES
+    context = _context()
+    user, roles, manager = context
+    doctor_only = not manager and "Appointment Receptionist" not in roles and ONLINE_MANAGER_ROLE not in roles and bool(roles & (DOCTOR_ROLES | {ONLINE_DOCTOR_ROLE}))
+    return {'can_online': _can_access_online(context), 'can_settings': can_settings(user, roles),
+        'doctor_only': doctor_only, 'shared_tools': bool(roles & ROLES) or manager,
+        'user': user}
 
 
 def _accepts_online(doc):
@@ -85,7 +91,7 @@ def get_doctor_image(practitioner):
 
     user, roles, manager = _context()
     doctor = frappe.get_doc("Healthcare Practitioner", practitioner)
-    if not manager and ONLINE_MANAGER_ROLE not in roles:
+    if not manager and ONLINE_MANAGER_ROLE not in roles and "Appointment Receptionist" not in roles:
         if roles.intersection(DOCTOR_ROLES | {ONLINE_DOCTOR_ROLE}) and doctor.user_id != user:
             frappe.throw(_("You cannot access this doctor's photo."), frappe.PermissionError)
     file_name = frappe.db.get_value("File", {
@@ -173,7 +179,7 @@ def _agent(doc, workflow):
 
 def _can_read_original(doc, workflow, context):
     user, roles, manager = context
-    if manager:
+    if manager or "Appointment Receptionist" in roles:
         return True
     if _is_online(doc):
         if ONLINE_MANAGER_ROLE in roles:
@@ -185,12 +191,17 @@ def _can_read_original(doc, workflow, context):
     agent = _agent(doc, workflow)
     if roles.intersection(AGENT_ROLES) and (not agent or agent == user):
         return True
+    if "Appointment Manager" in roles:
+        from mobile_app.api.opd_queue import _opd_practitioners
+        return bool(_opd_practitioners(user)) and _doctor(doc)[2] == user
     return bool(roles.intersection(DOCTOR_ROLES) and _doctor(doc)[2] == user)
 
 
 def _can_read(doc, workflow, context):
     if not _can_read_original(doc, workflow, context): return False
     if _is_online(doc):
+        return True
+    if context[1] & {'Appointment Agent', 'Appointment Receptionist'}:
         return True
     from mobile_app.api.opd_queue import appointment_branch, _branch_admin
     from mobile_app import opd_store
@@ -438,7 +449,7 @@ def get_calendar(start, end):
         if _can_read(doc, workflow, context):
             result.append(_serialize(doc, workflow, context))
     doctor_filters = {"status": "Active"}
-    if not context[2] and ONLINE_MANAGER_ROLE not in context[1] and (
+    if not context[2] and ONLINE_MANAGER_ROLE not in context[1] and "Appointment Receptionist" not in context[1] and (
             context[1].intersection(DOCTOR_ROLES | {ONLINE_DOCTOR_ROLE}) or
             not context[1].intersection(AGENT_ROLES | RECEPTION_ROLES)):
         doctor_filters["user_id"] = context[0]
@@ -467,7 +478,7 @@ def get_calendar(start, end):
             "can_assign": context[2] or ONLINE_MANAGER_ROLE in context[1], "user": context[0],
             "online_only": _online_only(context),
             "can_online": _can_access_online(context),
-            "reception_only": bool(context[1].intersection(RECEPTION_ROLES)) and not context[2],
+            "reception_only": "OPD Staff" in context[1] and "Appointment Receptionist" not in context[1] and not context[2],
             "timezone": frappe.utils.get_system_timezone()}
 
 
@@ -713,7 +724,7 @@ def _sync_encounter_status(doc, status):
 def _doctor_change_context():
     context = _context()
     if not context[1].intersection(DOCTOR_CHANGE_ROLES):
-        frappe.throw(_('Only Appointment Agents and Appointment Managers can change appointment doctors.'), frappe.PermissionError)
+        frappe.throw(_('Only Appointment Agents and Online Appointment Managers can change appointment doctors.'), frappe.PermissionError)
     return context
 
 

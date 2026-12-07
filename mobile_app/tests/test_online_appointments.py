@@ -12,7 +12,7 @@ class TestOnlineDoctorChanges(unittest.TestCase):
     def setUp(self):
         fixtures.TestAppointmentCalendar.setUp(self)
         self.roles[self.agent] = ['Appointment Agent']
-        self.roles[self.other] = ['Appointment Manager']
+        self.roles[self.other] = ['Appointment Agent']
         self.new_doctor = 'online-doctor-' + self.suffix
         frappe.get_doc({'doctype':'Healthcare Practitioner','name':self.new_doctor,
             'first_name':'Online Doctor','practitioner_name':'Online Doctor','status':'Active',
@@ -103,6 +103,7 @@ class TestOnlineDoctorChanges(unittest.TestCase):
 
     def test_client_flag_cannot_grant_practitioner_access(self):
         from mobile_app.api.practitioners import validate_appointment
+        self.roles[self.agent] = ['Agent']  # No practitioner grant; client flags cannot create one.
         frappe.set_user(self.agent)
         doc=frappe.get_doc('Mobile App Appointment',self.name)
         doc.practitioner_id=self.new_doctor
