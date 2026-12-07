@@ -2,13 +2,26 @@
 from datetime import timedelta
 from html import unescape
 from math import isfinite
+from urllib.parse import quote
 
 import frappe
 from frappe.utils import flt, getdate, get_system_timezone, now_datetime
-from mobile_app.api.practitioners import _practitioner, _bookings
+from mobile_app.api.practitioners import _practitioner as _standard_practitioner, _bookings
+from mobile_app.online_permissions import doctor_profile_scope
 from mobile_app.mobileapp.doctor_schedule import validate_slots, build_weekly_slots, calendar_days
 
 EXCEPTION = "Doctor Availability Exception"
+
+
+def _practitioner(practitioner_id):
+    scope = doctor_profile_scope()
+    if scope is None:
+        return _standard_practitioner(practitioner_id)
+    doc = frappe.get_doc("Healthcare Practitioner", practitioner_id)
+    if scope == "own" and doc.user_id != frappe.session.user:
+        frappe.throw("You can only access your own doctor profile.", frappe.PermissionError)
+    # Scope grants this API's profile read only. Mutations still check write rights.
+    return doc
 
 
 @frappe.whitelist()
@@ -42,8 +55,11 @@ def _details(doc):
     settings = _directory_values(doc)
     diseases = list(dict.fromkeys(unescape(row.disease).strip()
         for row in doc.get("sr_diseases") or [] if row.get("disease") and unescape(row.disease).strip()))
+    image = doc.get("image") or ""
+    if doctor_profile_scope() and image.startswith("/private/files/"):
+        image = "/api/method/mobile_app.api.appointment_calendar.get_doctor_image?practitioner=" + quote(doc.name, safe="")
     return {"id": doc.name, "name": doc.practitioner_name or doc.name,
-            "image": doc.get("image") or "",
+            "image": image,
             "metrics_modified": str(settings.get("modified") or ""),
             "diseases": diseases, "about_doctor": doc.get("custom_about_doctor") or "",
             "op_consulting_charge": flt(doc.get("op_consulting_charge")),
@@ -56,15 +72,21 @@ def _details(doc):
             "department": doc.get("department") or "", "qualification": doc.get("sr_qualification") or "",
             "status": doc.status, "phone": doc.get("mobile_phone") or doc.get("mobile_no") or "",
             "email": doc.get("email_id") or "", "hospital": doc.get("hospital") or "",
-            "can_edit": bool(doc.has_permission("write")), "modified": str(doc.modified)}
+            "can_open_profile": bool(frappe.has_permission(doc=doc, ptype="read")),
+            "can_edit": bool(frappe.has_permission(doc=doc, ptype="write")), "modified": str(doc.modified)}
 
 
 @frappe.whitelist()
 def list_doctors():
-    return {"doctors": [_details(_practitioner(row.name)) for row in frappe.get_list(
-        "Healthcare Practitioner", filters={"status": "Active"}, fields=["name"],
+    scope = doctor_profile_scope()
+    filters = {"status": "Active"}
+    if scope == "own":
+        filters["user_id"] = frappe.session.user
+    query = frappe.get_all if scope else frappe.get_list
+    return {"doctors": [_details(_practitioner(row.name)) for row in query(
+        "Healthcare Practitioner", filters=filters, fields=["name"],
         order_by="practitioner_name asc", limit_page_length=0)],
-        "timezone": get_system_timezone()}
+        "timezone": get_system_timezone(), "user": frappe.session.user, "own_profile_only": scope == "own"}
 
 
 @frappe.whitelist(methods=["POST"])
@@ -104,6 +126,9 @@ def set_profile_metrics(practitioner_id, doctor_modified, op_consulting_charge,
 @frappe.whitelist()
 def get_doctor(practitioner_id, date, range_start=None, range_end=None):
     doc = _practitioner(practitioner_id)
+    # Capability probes must be silent: read-only viewers are allowed here even
+    # though they cannot edit the underlying practitioner or schedule documents.
+    can_write = bool(frappe.has_permission(doc=doc, ptype="write"))
     day = getdate(date)
     schedules, seen = [], set()
     for link in doc.get("practitioner_schedules") or []:
@@ -111,14 +136,16 @@ def get_doctor(practitioner_id, date, range_start=None, range_end=None):
             continue
         seen.add(link.schedule)
         schedule = frappe.get_doc("Practitioner Schedule", link.schedule)
-        if not schedule.has_permission("read"):
+        if not doctor_profile_scope() and not frappe.has_permission(doc=schedule, ptype="read"):
             continue
         shared = bool(frappe.db.exists("Practitioner Service Unit Schedule", {
             "schedule": schedule.name, "parenttype": "Healthcare Practitioner", "parent": ["!=", doc.name]}))
         schedules.append({"id": schedule.name, "modified": str(schedule.modified),
             "disabled": schedule.disabled, "shared": shared,
-            "can_edit": bool(doc.has_permission("write") and schedule.has_permission("write")
-                             and (not shared or frappe.has_permission("Practitioner Schedule", "create"))),
+            "can_edit": bool(can_write and (
+                (shared and doctor_profile_scope() == "own" and frappe.has_permission("Practitioner Schedule", "create")) or
+                (frappe.has_permission(doc=schedule, ptype="write") and
+                 (not shared or frappe.has_permission("Practitioner Schedule", "create"))))),
             "slots": [{k: str(row.get(k)) if k in ("from_time", "to_time") else row.get(k)
                        for k in ("day", "from_time", "to_time", "maximum_appointments")} for row in schedule.time_slots]})
     exception = None
@@ -140,14 +167,14 @@ def get_doctor(practitioner_id, date, range_start=None, range_end=None):
         week_exceptions.append({"date": str(item.date), "unavailable": item.unavailable,
             "slots": [{"from_time": str(slot.from_time), "to_time": str(slot.to_time),
                        "maximum_appointments": slot.maximum_appointments} for slot in item.time_slots]})
-    return {"doctor": _details(doc), "date": str(day), "schedules": schedules, "exception": exception,
+    return {"doctor": _details(doc), "user": frappe.session.user, "date": str(day), "schedules": schedules, "exception": exception,
             "week_exceptions": week_exceptions,
             "calendar_days": calendar_days(calendar_start, calendar_end, schedules, week_exceptions, doc.status == "Active"),
-            "can_create_schedule": bool(doc.has_permission("write") and frappe.has_permission("Practitioner Schedule", "create")),
-            "can_manage_leave": bool(doc.has_permission("write") and frappe.has_permission(EXCEPTION, "create")),
-            "can_edit_exception": bool(doc.has_permission("write") and
-                (override.has_permission("write") if name else frappe.has_permission(EXCEPTION, "create"))),
-            "can_delete_exception": bool(name and doc.has_permission("write") and override.has_permission("delete")),
+            "can_create_schedule": bool(can_write and frappe.has_permission("Practitioner Schedule", "create")),
+            "can_manage_leave": bool(can_write and frappe.has_permission(EXCEPTION, "create")),
+            "can_edit_exception": bool(can_write and
+                (frappe.has_permission(doc=override, ptype="write") if name else frappe.has_permission(EXCEPTION, "create"))),
+            "can_delete_exception": bool(name and can_write and frappe.has_permission(doc=override, ptype="delete")),
             "booked_count": sum(str(row.status or "").lower() not in {"cancelled", "canceled"}
                                 for row in _bookings(doc, day)), "timezone": get_system_timezone()}
 
@@ -180,10 +207,13 @@ def save_weekly(practitioner_id, doctor_modified, slots, schedule_id=None, sched
             frappe.throw("This schedule does not belong to the doctor.", frappe.PermissionError)
         frappe.db.sql("SELECT name FROM `tabPractitioner Schedule` WHERE name=%s FOR UPDATE", (schedule_id,))
         schedule = frappe.get_doc("Practitioner Schedule", schedule_id)
-        schedule.check_permission("write")
         _check_modified(schedule, schedule_modified)
         copy_required = bool(frappe.db.exists("Practitioner Service Unit Schedule", {
             "schedule": schedule_id, "parenttype": "Healthcare Practitioner", "parent": ["!=", doc.name]}))
+        if copy_required and doctor_profile_scope() == "own":
+            schedule.check_permission("read")
+        else:
+            schedule.check_permission("write")
         if copy_required:
             schedule = frappe.copy_doc(schedule)
     else:
@@ -292,8 +322,8 @@ def save_leave_range(practitioner_id, doctor_modified, start_date, end_date, exp
                 override.check_permission("delete")
                 changes.append(override)
         else:
-            override.check_permission("write" if name else "create")
             override.update({"practitioner": doc.name, "date": day, "unavailable": 1})
+            override.check_permission("write" if name else "create")
             override.set("time_slots", [])
             changes.append(override)
     savepoint = "doctor_leave_range"

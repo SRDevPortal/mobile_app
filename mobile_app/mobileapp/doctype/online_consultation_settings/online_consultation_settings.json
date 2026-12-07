@@ -1,0 +1,139 @@
+{
+ "doctype": "DocType",
+ "name": "Online Consultation Settings",
+ "module": "MobileApp",
+ "issingle": 1,
+ "field_order": [
+  "configured",
+  "enabled",
+  "public_url",
+  "google_account",
+  "client_id",
+  "client_secret",
+  "refresh_token",
+  "authorized_account",
+  "authorized_client_id",
+  "access_type",
+  "duration_minutes",
+  "whatsapp_enabled",
+  "whatsapp_channel",
+  "whatsapp_template",
+  "whatsapp_language",
+  "whatsapp_include_datetime",
+  "authorized_scopes"
+ ],
+ "fields": [
+  {
+   "fieldname": "configured",
+   "fieldtype": "Check",
+   "label": "Initialized",
+   "hidden": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "enabled",
+   "fieldtype": "Check",
+   "label": "Enable Google Meet",
+   "default": "0"
+  },
+  {
+   "fieldname": "public_url",
+   "fieldtype": "Data",
+   "label": "Public site URL"
+  },
+  {
+   "fieldname": "google_account",
+   "fieldtype": "Data",
+   "label": "Google account email"
+  },
+  {
+   "fieldname": "client_id",
+   "fieldtype": "Data",
+   "label": "Google OAuth Client ID"
+  },
+  {
+   "fieldname": "client_secret",
+   "fieldtype": "Password",
+   "label": "Google OAuth Client Secret"
+  },
+  {
+   "fieldname": "refresh_token",
+   "fieldtype": "Password",
+   "label": "Google authorization",
+   "hidden": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "authorized_account",
+   "fieldtype": "Data",
+   "label": "Connected Google account",
+   "read_only": 1
+  },
+  {
+   "fieldname": "authorized_client_id",
+   "fieldtype": "Data",
+   "label": "Authorized client",
+   "read_only": 1,
+   "hidden": 1
+  },
+  {
+   "fieldname": "access_type",
+   "fieldtype": "Select",
+   "label": "Meeting access",
+   "options": "OPEN\nTRUSTED",
+   "default": "OPEN"
+  },
+  {
+   "fieldname": "duration_minutes",
+   "fieldtype": "Int",
+   "label": "Meeting duration (minutes)",
+   "default": "30"
+  },
+  {
+   "fieldname": "whatsapp_enabled",
+   "fieldtype": "Check",
+   "label": "Send WhatsApp after approval",
+   "default": "0"
+  },
+  {
+   "fieldname": "whatsapp_channel",
+   "fieldtype": "Link",
+   "options": "Chat Channel Account",
+   "label": "WhatsApp account"
+  },
+  {
+   "fieldname": "whatsapp_template",
+   "fieldtype": "Data",
+   "label": "WhatsApp template name"
+  },
+  {
+   "fieldname": "whatsapp_language",
+   "fieldtype": "Data",
+   "label": "Template language",
+   "default": "en"
+  },
+  {
+   "fieldname": "whatsapp_include_datetime",
+   "fieldtype": "Check",
+   "label": "Template includes date and time",
+   "default": "1",
+   "hidden": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "authorized_scopes",
+   "fieldtype": "Long Text",
+   "label": "Authorized Scopes",
+   "hidden": 1,
+   "read_only": 1
+  }
+ ],
+ "permissions": [
+  {
+   "role": "System Manager",
+   "read": 1,
+   "write": 1
+  }
+ ],
+ "track_changes": 1
+}

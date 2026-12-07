@@ -1,6 +1,7 @@
 frappe.provide('mobile_app');
 (() => {
     const API = 'mobile_app.api.opd_queue';
+    const indiaToday = () => new Intl.DateTimeFormat('en-CA', {timeZone:'Asia/Kolkata',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
     const esc = value => frappe.utils.escape_html(String(value ?? ''));
     const appointmentOperator = () => (frappe.user_roles || []).some(role => ['Appointment Receptionist', 'OPD Staff'].includes(role));
     const stages = ['Vitals', 'Medical History', 'Doctor Consultation'];
@@ -152,7 +153,7 @@ frappe.provide('mobile_app');
                 const url=new URL(location.href);url.searchParams.set('clinic',this.clinic);history.replaceState(null,'',url);
                 this.shell();await this.refresh();
             });
-            this.$root.on('change','[data-opd-date]',event=>{this.queueOffset=0;this.queueDate=event.target.value||frappe.datetime.get_today();this.refresh();});
+            this.$root.on('change','[data-opd-date]',event=>{this.queueOffset=0;this.queueDate=event.target.value||indiaToday();this.refresh();});
             this.$root.on('change','[data-checkout-date]',event=>{this.checkoutDate=event.target.value||null;this.refresh();});
             this.$root.on('input change','[data-queue-filter]',event=>{
                 this.queueSearch=this.$root.find('[data-queue-filter="search"]').val()||'';
@@ -165,6 +166,11 @@ frappe.provide('mobile_app');
         async show(){
             if(!this.visible){frappe.realtime.on('opd_queue_changed',this.changed);frappe.realtime.socket?.on('connect',this.connected);frappe.realtime.socket?.on('disconnect',this.disconnected);document.addEventListener('visibilitychange',this.focus);}
             this.visible=true;this.baseline=null;
+            this.rolloverDate ||= indiaToday();
+            clearInterval(this.dayRolloverTimer);
+            this.dayRolloverTimer=setInterval(()=>{
+                if(this.visible&&!document.hidden&&this.section!=='setup'&&this.rolloverDate!==indiaToday())this.refresh();
+            },1000);
             // Keep the activity channel recovering after temporary tunnel/network outages.
             // These retries reconnect the socket; they do not poll queue snapshots.
             const socket=frappe.realtime.socket;
@@ -181,10 +187,11 @@ frappe.provide('mobile_app');
                 if(this.boot.display_only && !this.display){frappe.set_route('opd-display');return;}
                 this.section=this.display?'display':(this.host ? this.section : (frappe.get_route()[1] || 'queue'));
                 if(this.section==='setup' && !this.boot.manager)this.section='queue';
+                if(this.boot.doctor_only && !this.display)this.section='room';
                 this.shell();await this.refresh();
             }catch(error){this.$root.html('<div class="opd-empty">Unable to load OPD. Check your connection and clinic access, then reload.</div>');}
         }
-        hide(){clearInterval(this.displayClockTimer);clearTimeout(this.searchTimer);window.removeEventListener('resize',this.fitDisplay);document.removeEventListener('fullscreenchange',this.fitDisplay);this.visible=false;++this.serial;frappe.realtime.off('opd_queue_changed',this.changed);frappe.realtime.socket?.off('connect',this.connected);frappe.realtime.socket?.off('disconnect',this.disconnected);document.removeEventListener('visibilitychange',this.focus);}
+        hide(){clearTimeout(this.dayCloseRefreshTimer);clearInterval(this.dayRolloverTimer);clearInterval(this.displayClockTimer);clearTimeout(this.searchTimer);window.removeEventListener('resize',this.fitDisplay);document.removeEventListener('fullscreenchange',this.fitDisplay);this.visible=false;++this.serial;frappe.realtime.off('opd_queue_changed',this.changed);frappe.realtime.socket?.off('connect',this.connected);frappe.realtime.socket?.off('disconnect',this.disconnected);document.removeEventListener('visibilitychange',this.focus);}
         connection(live){
             this.$root.find('.opd-connection').toggleClass('live',!!live).text(live?(this.display?'Live updates on activity':'Connected'):'Disconnected - displayed information may be outdated');
         }
@@ -202,8 +209,8 @@ frappe.provide('mobile_app');
                 this.connection(!!frappe.realtime.socket?.connected);return;
             }
             const title=this.display?'Please wait for your token to be called':'OPD Patient Flow';
-            this.$root.html(`<header class="opd-head"><div><h1>${title}</h1>${this.display ? '' : `<p>${esc(this.boot.clinics.find(c=>c.name===this.clinic)?.clinic_name)}</p><label>Branch <select data-opd-branch aria-label="OPD branch">${this.boot.clinics.map(c=>`<option value="${esc(c.name)}" ${c.name===this.clinic?'selected':''}>${esc(c.clinic_name)}</option>`).join('')}</select></label>`}</div><div class="opd-actions"><span class="opd-connection"></span>${this.display?btn('sound','Enable sound')+btn('fullscreen','Full screen'):(this.host?.opdOnly?'':btn('calendar','Appointment calendar'))}${btn('refresh','Refresh')}</div></header>
-                ${this.display?'':`<nav class="opd-nav">${btn('queue','OPD Queue')}${btn('room','My OPD')}${this.boot.manager?btn('setup','OPD Setup'):''}${(appointmentOperator()||this.boot.branch_admin)?btn('checkout','Check Out'):''}</nav>`}<div class="opd-content"><div class="opd-empty">Loading...</div></div>`);
+            this.$root.html(`<header class="opd-head"><div><h1>${title}</h1>${this.display ? '' : `<p>${esc(this.boot.clinics.find(c=>c.name===this.clinic)?.clinic_name)}</p><label>Branch <select data-opd-branch aria-label="OPD branch">${this.boot.clinics.map(c=>`<option value="${esc(c.name)}" ${c.name===this.clinic?'selected':''}>${esc(c.clinic_name)}</option>`).join('')}</select></label>`}</div><div class="opd-actions"><span class="opd-connection"></span>${this.display?btn('sound','Enable sound')+btn('fullscreen','Full screen'):(this.host?.opdOnly?'':btn('calendar',this.host?.onlineOnly?'Online appointments':'Appointment calendar'))}${btn('refresh','Refresh')}</div></header>
+                ${this.display?'':`<nav class="opd-nav">${this.boot.doctor_only?'':btn('queue','OPD Queue')}${btn('room','My OPD')}${this.boot.manager?btn('setup','OPD Setup'):''}${!this.boot.doctor_only&&(appointmentOperator()||this.boot.branch_admin)?btn('checkout','Check Out'):''}</nav>`}<div class="opd-content"><div class="opd-empty">Loading...</div></div>`);
             this.$root.find(`[data-opd="${this.section}"]`).addClass('active');this.connection(!!frappe.realtime.socket?.connected);
         }
         async refresh(){
@@ -211,6 +218,17 @@ frappe.provide('mobile_app');
             if(document.hidden || this.busy || this.refreshing){this.refreshPending=true;return;}
 
             this.refreshPending=false;
+            const today=indiaToday();
+            if(this.rolloverDate!==today){
+                if(!this.queueDate||this.queueDate===this.rolloverDate){this.queueDate=today;this.queueOffset=0;}
+                if(this.checkoutDate===this.rolloverDate)this.checkoutDate=today;
+                this.rolloverDate=today;
+                // Catch the minute-based day-close even while realtime is disconnected.
+                clearTimeout(this.dayCloseRefreshTimer);
+                this.dayCloseRefreshTimer=setTimeout(()=>{
+                    if(this.visible&&this.section!=='setup')this.refresh();
+                },70000);
+            }
             const serial=++this.serial;
             const scope=[this.clinic,this.section,this.queueDate,this.queueOffset,this.queueSearch,this.queueStatus,this.checkoutDate].join('|');
             this.refreshing=true;
@@ -232,9 +250,9 @@ frappe.provide('mobile_app');
                     if(result.exc||!result.message)throw new Error('Invalid display response');
                     data=result.message;
                 }else if(this.section==='checkout'){
-                    data=await read('checkout_list',{clinic:this.clinic,date:this.checkoutDate||frappe.datetime.get_today()});
+                    data=await read('checkout_list',{clinic:this.clinic,date:this.checkoutDate||indiaToday()});
                 }else if(this.section==='queue'){
-                    data=await read('queue_snapshot',{active_only:0,clinic:this.clinic,date:this.queueDate||frappe.datetime.get_today(),offset:this.queueOffset||0,search:this.queueSearch||'',status:this.queueStatus||''});
+                    data=await read('queue_snapshot',{active_only:0,clinic:this.clinic,date:this.queueDate||indiaToday(),offset:this.queueOffset||0,search:this.queueSearch||'',status:this.queueStatus||''});
                 }else data=await read(this.section==='setup'?'get_setup':'snapshot',{clinic:this.clinic});
                 if(scope!==[this.clinic,this.section,this.queueDate,this.queueOffset,this.queueSearch,this.queueStatus,this.checkoutDate].join('|')){
                     this.refreshPending=true;return;
@@ -275,11 +293,12 @@ frappe.provide('mobile_app');
             const searchFocus=active?.matches('[data-queue-filter="search"]');
             const selection=searchFocus?[active.selectionStart,active.selectionEnd]:null;
             const rows=d.visits.map(v=>{const s=v.stages[v.stage_index],status=v.status==='Active'?s.state:v.status;return `<tr data-queue-state="${esc(status)}" data-queue-search="${esc([v.token,v.patient_name,v.consultation_doctor_name||v.consultation_doctor,v.route_name,v.department].join(' ').toLowerCase())}"><td><strong>${esc(v.token)}</strong><small>${esc(v.visit_date)}</small></td><td>${esc(v.patient_name)}${v.priority?'<small class="opd-badge priority">Priority</small>':''}</td><td>${esc(v.route_name || v.department || '')}<small>${esc(v.consultation_doctor_name || v.consultation_doctor)}</small></td><td>${esc(s.stage)}<small>${esc(roomLabel(d.rooms,s.room))}</small></td><td><span class="opd-badge" data-state="${esc(status)}">${esc(status)}</span>${v.status==='Active'?`<small>${waitLabel(s.queued_at)} since queue entry</small>`:''}</td><td><span class="opd-badge" data-state="${v.checkout_status==='Checked out'?'Completed':v.checkout_status==='Awaiting checkout'?'Waiting':''}">${esc(v.checkout_status||'Not ready')}</span></td><td>${btn('visit','Open',`data-id="${esc(v.name)}"`)}${btn('print','Print token',`data-id="${esc(v.name)}"`)}${v.status==='Active'?btn('manage-visit','Manage visit',`data-id="${esc(v.name)}"`):''}</td></tr>`;}).join('');
-            this.$root.find('.opd-content').html(`<div class="opd-toolbar"><h2>Daily visits <span class="opd-count">${d.daily?.counts.Total ?? d.visits.length}</span></h2>${appointmentOperator()?btn('walkin','Check in walk-in','',true):''}${d.manager?btn('end-day','End day'):''}<div class="opd-queue-filters"><input type="date" data-opd-date aria-label="Visit date" value="${esc(this.queueDate)}"><input type="search" data-queue-filter="search" aria-label="Filter patients or tokens" placeholder="Filter patient or token..." value="${esc(this.queueSearch||'')}"><select data-queue-filter="status" aria-label="Filter queue status">${['','Waiting','Called','In Progress','On Hold','Completed','Withdrawn'].map(x=>`<option value="${esc(x)}" ${x===(this.queueStatus||'')?'selected':''}>${esc(x||'All statuses')}</option>`).join('')}</select></div></div><div class="opd-day-counts">${Object.entries(d.daily?.counts||{}).map(([label,count])=>`<div><small>${esc(label)}</small><strong>${count}</strong></div>`).join('')}</div>${d.daily?.previous_active?`<div class="opd-notice">${d.daily.previous_active} unfinished visits from earlier dates remain active in My OPD. Review them before ending the day.</div>`:''}<div class="opd-panel opd-scroll">${rows?`<table class="opd-table"><thead><tr><th>Token</th><th>Patient</th><th>Route / Doctor</th><th>Stage / OPD</th><th>Status</th><th>Checkout</th><th>Actions</th></tr></thead><tbody>${rows}</tbody></table>`:'<div class="opd-empty">No visits match this date and filters.</div>'}</div>`);
+            this.$root.find('.opd-content').html(`<div class="opd-toolbar"><h2>Daily visits <span class="opd-count">${d.daily?.counts.Total ?? d.visits.length}</span></h2>${appointmentOperator()?btn('walkin','Check in walk-in','',true):''}<div class="opd-queue-filters"><input type="date" data-opd-date aria-label="Visit date" value="${esc(this.queueDate)}"><input type="search" data-queue-filter="search" aria-label="Filter patients or tokens" placeholder="Filter patient or token..." value="${esc(this.queueSearch||'')}"><select data-queue-filter="status" aria-label="Filter queue status">${['','Waiting','Called','In Progress','On Hold','Completed','Withdrawn'].map(x=>`<option value="${esc(x)}" ${x===(this.queueStatus||'')?'selected':''}>${esc(x||'All statuses')}</option>`).join('')}</select></div></div><div class="opd-day-counts">${Object.entries(d.daily?.counts||{}).map(([label,count])=>`<div><small>${esc(label)}</small><strong>${count}</strong></div>`).join('')}</div>${d.daily?.previous_active?`<div class="opd-notice">${d.daily.previous_active} unfinished visits from earlier dates remain active in My OPD. Automatic day close is pending. Refresh shortly; contact your administrator if this persists.</div>`:''}<div class="opd-panel opd-scroll">${rows?`<table class="opd-table"><thead><tr><th>Token</th><th>Patient</th><th>Route / Doctor</th><th>Stage / OPD</th><th>Status</th><th>Checkout</th><th>Actions</th></tr></thead><tbody>${rows}</tbody></table>`:'<div class="opd-empty">No visits match this date and filters.</div>'}</div>`);
             if(d.daily)this.$root.find('.opd-content').append(`<div class="opd-toolbar">${btn('queue-prev','Previous',d.daily.offset ? '' : 'disabled')}<span>Page ${Math.floor(d.daily.offset/d.daily.page_length)+1}</span>${btn('queue-next','Next',d.daily.has_more ? '' : 'disabled')}</div>`);
             if(searchFocus){const input=this.$root.find('[data-queue-filter="search"]')[0];input?.focus();if(selection)input?.setSelectionRange(...selection);}
         }
         roomControls(room,session,current,stage){
+            if(room.can_operate===false)return '<p>This room is part of your route. Its assigned staff manage the session.</p>';
             if(!session)return btn('occupy','Start OPD session',`data-room="${esc(room.name)}"`,true);
             const attr=`data-session="${esc(session.name)}"`;
             return (!current&&session.status==='Available'?btn('call_next','Call next patient',attr,true):'')+
@@ -318,7 +337,7 @@ frappe.provide('mobile_app');
             const rows=list=>list.map(v=>`<tr><td><strong>${esc(v.token)}</strong>${v.priority?'<small>Priority</small>':''}</td><td>${esc(v.patient_name)}</td><td>${esc(v.route_name || v.department || '')}</td><td>${esc(v.consultation_doctor_name||v.consultation_doctor)}</td><td>${esc(waitLabel(v.stages[v.stage_index].queued_at))}</td><td>${btn('visit','Open patient',`data-id="${esc(v.name)}"`)}</td></tr>`).join('');
             const table=(title,list)=>`<section class="opd-panel"><h3>${esc(title)} (${list.length})</h3>${list.length?`<div style="overflow:auto"><table class="opd-table"><thead><tr><th>Token</th><th>Patient</th><th>Route</th><th>Doctor</th><th>Waiting</th><th></th></tr></thead><tbody>${rows(list)}</tbody></table></div>`:'<p>No patients here.</p>'}</section>`;
             this.$root.find('.opd-content').html(`<div class="opd-room-layout"><main class="opd-room-main"><div class="opd-room-title"><div><h1>OPD ${esc(room.room_number)}</h1><p class="opd-room-subtitle">${esc(room.purpose_name||room.purpose)} &middot; ${esc(room.room_label)}</p></div>${btn('back-rooms','Back to OPDs')}</div>
-                <section class="opd-panel opd-room-current"><h3>Current patient</h3>${current?`<div class="opd-current"><strong>${esc(current.token)}</strong><h2>${esc(current.patient_name)}</h2><p>${esc(current.route_name || current.department || '')} &middot; ${esc(stage.state)}</p>${btn('visit','Patient details',`data-id="${esc(current.name)}"`)}</div>`:'<p>No patient is currently being seen.</p>'}<div class="opd-actions">${room.enabled?this.roomControls(room,session,current,stage):'<p>This room is disabled.</p>'}${session?btn('room-vitals','Vitals',`data-session-vitals="${esc(session.name)}"`):''}</div></section>
+                <section class="opd-panel opd-room-current"><h3>Current patient</h3>${current?`<div class="opd-current"><strong>${esc(current.token)}</strong><h2>${esc(current.patient_name)}</h2><p>${esc(current.route_name || current.department || '')} &middot; ${esc(stage.state)}</p>${btn('visit','Patient details',`data-id="${esc(current.name)}"`)}</div>`:session?.restricted_patient?'<p>This room is currently serving another route.</p>':'<p>No patient is currently being seen.</p>'}<div class="opd-actions">${room.enabled?this.roomControls(room,session,current,stage):'<p>This room is disabled.</p>'}${session&&room.can_operate!==false?btn('room-vitals','Vitals',`data-session-vitals="${esc(session.name)}"`):''}</div></section>
                 ${current?.vitals?`<section class="opd-panel"><h3>Latest vitals</h3><p>${esc(current.vitals.recorded_at)}</p><div class="opd-vitals-summary">${current.vitals.options.filter(o=>current.vitals.values[o.id]!=null).map(o=>`<div><small>${esc(o.label)}</small><strong>${esc(current.vitals.values[o.id])} ${esc(o.unit)}</strong></div>`).join('')}</div></section>`:''}
                 ${room.purpose==='Doctor Consultation'&&session?.practitioner?`<p>This session is opened for ${esc(session.practitioner)}. Call next follows this room’s route queue, regardless of the booked doctor.</p>`:''}${table('Waiting patients',waiting)}${table('On hold',held)}</main><aside class="opd-room-profiles" aria-label="Assigned doctors">${this.roomDoctors(room,session)}</aside></div>`);
         }
@@ -433,7 +452,7 @@ frappe.provide('mobile_app');
                 return `<tr class="opd-checkout-row"><td><strong>${esc(v.token)}</strong><small>${esc(v.visit_date)}</small></td><td>${esc(v.patient_name)}${v.priority?'<small class="opd-badge priority">Priority</small>':''}</td><td>${esc(v.route_name||v.department||'')}<small>${esc(v.consultation_doctor_name||v.consultation_doctor||'')}</small></td><td>${esc(stage?.stage||'')}<small>${esc(stage?roomLabel(rooms,stage.room):'')}</small></td><td><span class="opd-badge" data-state="${esc(status)}">${esc(status)}</span></td><td><span class="opd-checkout-state">${done?'Checked out':'Waiting for checkout'}</span></td><td><div class="opd-checkout-row-actions">${btn('visit','Open',`data-id="${esc(v.name)}"`)}${btn('print','Print token',`data-id="${esc(v.name)}"`)}${done?'':btn('checkout-patient','Review & Check Out',`data-id="${esc(v.name)}"`,true)}</div></td></tr>`;
             };
             const group=(visits,done)=>`<section class="opd-checkout-group ${done?'opd-checkout-done':'opd-checkout-waiting'}" aria-labelledby="${done?'opd-checked-out-title':'opd-waiting-checkout-title'}"><header><h3 id="${done?'opd-checked-out-title':'opd-waiting-checkout-title'}">${done?'Already checked out':'Waiting for checkout'}</h3><span class="opd-count" aria-label="${visits.length} patients">${visits.length}</span></header>${visits.length?`<div class="opd-scroll" role="region" aria-label="${done?'Already checked out':'Waiting for checkout'} patients" tabindex="0"><table class="opd-table opd-checkout-table"><colgroup><col style="width:9%"><col style="width:12%"><col style="width:15%"><col style="width:16%"><col style="width:10%"><col style="width:13%"><col style="width:25%"></colgroup><thead><tr><th scope="col">Token</th><th scope="col">Patient</th><th scope="col">Route / Doctor</th><th scope="col">Stage / OPD</th><th scope="col">Status</th><th scope="col">Checkout</th><th scope="col">Actions</th></tr></thead><tbody>${visits.map(v=>row(v,done)).join('')}</tbody></table></div>`:`<div class="opd-empty">${done?'No patients checked out for this date.':'No patients waiting for checkout for this date.'}</div>`}</section>`;
-            this.$root.find('.opd-content').html(`<div class="opd-toolbar"><h2>Check Out <span class="opd-count">${waiting.length+checkedOut.length}</span></h2><div class="opd-queue-filters"><label>Visit date <input type="date" data-checkout-date aria-label="Checkout visit date" value="${esc(this.data.date||this.checkoutDate||frappe.datetime.get_today())}"></label></div></div><div class="opd-checkout-lists">${group(waiting,false)}${group(checkedOut,true)}</div>`);
+            this.$root.find('.opd-content').html(`<div class="opd-toolbar"><h2>Check Out <span class="opd-count">${waiting.length+checkedOut.length}</span></h2><div class="opd-queue-filters"><label>Visit date <input type="date" data-checkout-date aria-label="Checkout visit date" value="${esc(this.data.date||this.checkoutDate||indiaToday())}"></label></div></div><div class="opd-checkout-lists">${group(waiting,false)}${group(checkedOut,true)}</div>`);
         }
         async openCheckout(id){
             return this.openVisit(id, true);
@@ -618,7 +637,7 @@ frappe.provide('mobile_app');
                     ['Room route',visit.route_name || visit.department],['Doctor',visit.consultation_doctor_name||visit.consultation_doctor],
                     ['Visit type',visit.source_doctype?'Appointment':'Walk-in'],['Appointment status',visit.appointment_status]
                 ].map(([label,value])=>`<tr><th scope="row">${esc(label)}</th><td>${esc(value||'--')}</td></tr>`).join('')}</tbody></table>
-                <h4 class="opd-drawer-section-title">Vitals Summary (Today)</h4><div class="opd-vitals-summary">${[['Blood Pressure',bp?bp+' mmHg':null],['Pulse',pulse?pulse+' bpm':null],['SpO2',spo2?spo2+'%':null]].concat((data.room_vitals?.options||[]).filter(o=>!['systolic','diastolic','pulse','spo2'].includes(o.id)&&data.room_vitals.values[o.id]!=null&&String(data.room_vitals.recorded_at).slice(0,10)===frappe.datetime.get_today()).map(o=>[o.label,String(data.room_vitals.values[o.id])+' '+o.unit])).map(([label,value])=>`<div><small>${label}</small><strong>${esc(value||'--')}</strong></div>`).join('')}</div>
+                <h4 class="opd-drawer-section-title">Vitals Summary (Today)</h4><div class="opd-vitals-summary">${[['Blood Pressure',bp?bp+' mmHg':null],['Pulse',pulse?pulse+' bpm':null],['SpO2',spo2?spo2+'%':null]].concat((data.room_vitals?.options||[]).filter(o=>!['systolic','diastolic','pulse','spo2'].includes(o.id)&&data.room_vitals.values[o.id]!=null&&String(data.room_vitals.recorded_at).slice(0,10)===indiaToday()).map(o=>[o.label,String(data.room_vitals.values[o.id])+' '+o.unit])).map(([label,value])=>`<div><small>${label}</small><strong>${esc(value||'--')}</strong></div>`).join('')}</div>
                 </section>
                 <nav class="opd-patient-tabs" aria-label="Patient records">${[...(checkout?[['checkout','Check Out']]:[]),['invoice','Invoice'],['prescription','Prescription'],['history','Clinical history'],['dispatch','Dispatch details']].map(([key,label])=>`<button type="button" data-patient-tab="${key}">${label}</button>`).join('')}</nav><section class="opd-read-section opd-patient-records" aria-live="polite"></section>`);
             const $footer=$('<footer class="opd-drawer-footer"><button type="button" class="opd-drawer-dismiss">Close</button><button type="button" class="opd-drawer-print">Print Token Ticket</button></footer>');
@@ -756,28 +775,15 @@ frappe.provide('mobile_app');
             const at=this.audio.currentTime;gain.gain.setValueAtTime(0,at);gain.gain.linearRampToValueAtTime(.15,at+.03);gain.gain.exponentialRampToValueAtTime(.001,at+.8);oscillator.start(at);oscillator.stop(at+.85);
         }
         async action(action,button){
+            if(this.boot?.doctor_only && ['queue','checkout','setup','tv','walkin','manage-visit'].includes(action))return;
             if(this.busy)return;
             this.$root.find('.opd-branch-menu').prop('open',false);
             try{
                 if(['queue','checkout','room','setup','calendar','tv','refresh'].includes(action)&&this.dirty&&!await confirm('Discard unsaved OPD setup changes?'))return;
                 if(['queue','checkout','room','setup'].includes(action)){this.selectedRoom=null;if(this.host && frappe.get_route()[1]==='room')frappe.set_route('doctor-clinical');this.section=action;this.dirty=false;this.shell();await this.refresh();return;}
                 if(action==='queue-prev'||action==='queue-next'){this.queueOffset=Math.max(0,(this.queueOffset||0)+(action==='queue-next'?1:-1)*(this.data.daily?.page_length||100));await this.refresh();return;}
-                if(action==='calendar'){if(this.host)this.host.switchSection('calendar');else frappe.set_route('doctor-clinical');return;}
+                if(action==='calendar'){if(this.host)this.host.switchSection(this.host.onlineOnly?'online':'calendar');else frappe.set_route('doctor-clinical');return;}
                 if(action==='tv'){window.open('/app/opd-display?clinic='+encodeURIComponent(this.clinic),'_blank','noopener');return;}
-                if(action==='end-day'){
-                    const preview=await read('preview_end_day',{clinic:this.clinic,date:this.queueDate});
-                    const d=new frappe.ui.Dialog({title:'End day - '+preview.date,fields:[
-                        {fieldtype:'HTML',fieldname:'preview'},
-                        {fieldtype:'HTML',options:'<p>End Day closes unfinished visits as Withdrawn. Patients remain visible in Daily visits for their visit date, with their final status. Room sessions are closed.</p>'},
-                        {...reasonField}
-                    ],primary_action_label:'Confirm end day',primary_action:async values=>{
-                        d.disable_primary_action();
-                        try{this.queueStatus="";this.queueOffset=0;const result=await this.mutate('end_day',{date:preview.date,expected_sequence:preview.sequence,reason:values.reason,close_visits:1});d.hide();frappe.show_alert(`${result.closed_rooms.length} room sessions closed; ${result.closed_visits.length} visits withdrawn.`);}
-                        finally{d.enable_primary_action();}
-                    }});
-                    d.fields_dict.preview.$wrapper.html(`<p>${preview.rooms.length} empty room sessions will close. Closing unfinished visits also releases their called/in-progress patients and closes those room sessions.</p><p>${preview.visits.length} unfinished visits through this date:</p><div style="max-height:260px;overflow:auto">${preview.visits.map(v=>`<p><b>${esc(v.token)}</b> - ${esc(v.patient_name)} - ${esc(v.visit_date)} - ${esc(v.stages[v.stage_index].state)}</p>`).join('')||'<p>None</p>'}</div>${preview.blocked.length?'<div class="opd-notice">Called/in-progress patients will be released automatically when you close unfinished visits. Their treatment will not be marked completed.</div>':''}`);
-                    d.show();return;
-                }
                 if(action==='refresh'){await this.refresh();return;}
                 if(action==='token-whatsapp'){
                     const api='mobile_app.token_notifications';
@@ -822,7 +828,7 @@ frappe.provide('mobile_app');
                         capture();if(!await confirm('Delete this vital option? Previously saved notes and values will remain.'))return;
                         const result=await this.mutate('delete_vital_option',{session,option});details.options=result.options;delete draft[option];render();
                     });
-                    render();d.show();return;
+                    render();if(this.boot.doctor_only){area.find('[data-vital-add], [data-vital-delete]').remove();area.find('p').first().hide();}d.show();return;
                 }
                 if(action==='visit'){await this.openVisit(button.attr('data-id'));return;}
                 if(action==='checkout-patient'){await this.openCheckout(button.attr('data-id'));return;}
@@ -858,8 +864,8 @@ frappe.provide('mobile_app');
                 }
                 if(action==='add-branch'||action==='edit-branch'){await this.editBranch(action==='edit-branch');return;}
                 if(action==='branch-summary'){
-                    const rows=await read('branch_summary',{date:this.queueDate||frappe.datetime.get_today()});
-                    const d=new frappe.ui.Dialog({title:'Branch summary - '+(this.queueDate||frappe.datetime.get_today()),size:'large',fields:[{fieldname:'summary',fieldtype:'HTML'}]});
+                    const rows=await read('branch_summary',{date:this.queueDate||indiaToday()});
+                    const d=new frappe.ui.Dialog({title:'Branch summary - '+(this.queueDate||indiaToday()),size:'large',fields:[{fieldname:'summary',fieldtype:'HTML'}]});
                     d.fields_dict.summary.$wrapper.html(`<table class="opd-table"><thead><tr><th>Branch</th><th>Total</th><th>Waiting</th><th>Called</th><th>In progress</th><th>On hold</th><th>Completed</th><th>Withdrawn</th></tr></thead><tbody>${rows.map(r=>`<tr><td>${esc(r.clinic_name)}</td>${['Total','Waiting','Called','In Progress','On Hold','Completed','Withdrawn'].map(k=>`<td>${r[k]}</td>`).join('')}</tr>`).join('')}</tbody></table>`);d.show();return;
                 }
                 if(action==='add-purpose'||action==='edit-purpose'){this.editPurpose(action==='add-purpose'?null:Number(button.attr('data-index')));return;}

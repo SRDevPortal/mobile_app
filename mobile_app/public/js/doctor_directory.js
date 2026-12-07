@@ -65,12 +65,16 @@ frappe.provide("mobile_app");
         }
         async show() { if (!this.saving && !this.dirty) await this.refresh(); }
         async refresh() {
+            if (!this.owner.checkSessionUser()) return;
             const serial = ++this.serial;
             this.$root.find(".dd-message").prop("hidden", false).text("Loading doctors...");
             try {
                 const data = await frappe.xcall(`${API}.list_doctors`);
+                if (!this.owner.checkSessionUser(data.user)) return;
                 if (serial !== this.serial) return;
                 this.doctors = data.doctors;
+                this.$root.find(".ac-topbar h1").text(data.own_profile_only ? "My profile" : "Doctors");
+                this.$root.find(".ac-topbar .ac-subtitle").text(data.own_profile_only ? "Your doctor details and availability" : "Doctor details and availability");
                 this.renderDiseaseFilter();
                 if (!this.doctors.some(d => d.id === this.selected)) this.selected = this.doctors[0]?.id;
                 this.renderList();
@@ -97,6 +101,7 @@ frappe.provide("mobile_app");
                 <span><strong>${esc(d.name)}</strong><small>${esc(d.status)}</small></span></button>`).join("") : '<p class="dd-empty">No matching doctors.</p>');
         }
         async load() {
+            if (!this.owner.checkSessionUser()) return;
             if (!this.selected) return;
             const serial = ++this.serial;
             this.$root.find(".dd-message").prop("hidden", false).text("Loading doctor availability...");
@@ -107,6 +112,7 @@ frappe.provide("mobile_app");
                 const end = this.mode === "date" ? start.clone().add(41,"days") : period.clone().endOf("isoWeek");
                 const data = await frappe.xcall(`${API}.get_doctor`, {practitioner_id: this.selected, date: this.date,
                     range_start: start.format("YYYY-MM-DD"), range_end: end.format("YYYY-MM-DD")});
+                if (!this.owner.checkSessionUser(data.user)) return;
                 if (!Array.isArray(data.calendar_days)) throw new Error('Calendar response missing saved working hours');
                 if (serial !== this.serial) return;
                 this.data = data; this.dirty = false;
@@ -300,7 +306,15 @@ frappe.provide("mobile_app");
             if (action === "edit-metrics") return this.editMetrics();
             if (action === "save-appointment-modes") return this.leaveDraft(() => this.saveAppointmentModes());
             if (action === "refresh") return this.leaveDraft(() => this.refresh());
-            if (action === "profile") return this.leaveDraft(() => frappe.set_route("Form", "Healthcare Practitioner", this.selected));
+            if (action === "profile") return this.leaveDraft(() => {
+                const doctor = this.data.doctor;
+                if (doctor.can_open_profile) return frappe.set_route("Form", "Healthcare Practitioner", this.selected);
+                const dialog = new frappe.ui.Dialog({title: "Doctor details", fields: [
+                    ["name", "Name"], ["qualification", "Qualification"], ["department", "Department"],
+                    ["hospital", "Hospital"], ["phone", "Phone"], ["email", "Email"], ["status", "Status"],
+                ].map(([key, label]) => ({fieldname:key, label, fieldtype:"Data", read_only:1, default:doctor[key] || ""}))});
+                dialog.show();
+            });
             if (["prev", "next", "today"].includes(action)) return this.leaveDraft(() => {
                 this.date = action === "today" ? frappe.datetime.get_today() : moment(this.date).add(action === "next" ? 1 : -1, this.mode === "date" ? "months" : "weeks").format("YYYY-MM-DD"); this.load();
             });

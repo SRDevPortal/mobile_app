@@ -1,0 +1,20 @@
+{
+ "doctype": "DocType", "name": "Online Consultation Notification", "module": "MobileApp",
+ "autoname": "field:appointment_key", "engine": "InnoDB",
+ "field_order": ["appointment_key", "reference_doctype", "reference_name", "status", "channel", "template_name", "language", "payload", "attempts", "last_error", "chat_message", "provider_message_id"],
+ "fields": [
+  {"fieldname":"appointment_key","label":"Appointment Key","fieldtype":"Data","unique":1,"reqd":1,"read_only":1},
+  {"fieldname":"reference_doctype","label":"Source","fieldtype":"Link","options":"DocType","read_only":1},
+  {"fieldname":"reference_name","label":"Appointment","fieldtype":"Dynamic Link","options":"reference_doctype","read_only":1},
+  {"fieldname":"status","label":"Status","fieldtype":"Select","options":"Queued\nSending\nSent\nDelivered\nRead\nFailed\nUnknown\nSkipped","read_only":1,"in_list_view":1},
+  {"fieldname":"channel","label":"WhatsApp Channel","fieldtype":"Data","read_only":1},
+  {"fieldname":"template_name","label":"Template","fieldtype":"Data","read_only":1},
+  {"fieldname":"language","label":"Language","fieldtype":"Data","read_only":1},
+  {"fieldname":"payload","label":"Payload","fieldtype":"Long Text","read_only":1},
+  {"fieldname":"attempts","label":"Attempts","fieldtype":"Int","read_only":1},
+  {"fieldname":"last_error","label":"Delivery Detail","fieldtype":"Small Text","read_only":1},
+  {"fieldname":"chat_message","label":"Chat Message","fieldtype":"Data","read_only":1},
+  {"fieldname":"provider_message_id","label":"Provider Message ID","fieldtype":"Data","read_only":1}
+ ],
+ "permissions": [{"role":"System Manager","read":1}], "track_changes":1
+}

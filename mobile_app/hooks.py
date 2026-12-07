@@ -16,6 +16,7 @@ after_install = [
     "mobile_app.opd_setup.after_migrate",
     "mobile_app.practitioner_setup.setup_practitioner_diseases",
     "mobile_app.autosave_settings.after_migrate",
+    "mobile_app.consultation_settings.migrate",
 ]
 after_migrate = [
     "mobile_app.install.ensure_workspace",
@@ -24,6 +25,7 @@ after_migrate = [
     "mobile_app.opd_setup.after_migrate",
     "mobile_app.practitioner_setup.setup_practitioner_diseases",
     "mobile_app.autosave_settings.after_migrate",
+    "mobile_app.consultation_settings.migrate",
 ]
 boot_session = "mobile_app.realtime.boot_session"
 
@@ -78,8 +80,18 @@ doctype_list_js = {
 	"App Support Ticket": "public/js/app_support_ticket_list.js",
 }
 
+override_whitelisted_methods = {
+    'frappe.integrations.doctype.google_calendar.google_calendar.authorize_access':
+        'mobile_app.google_consultation_oauth.authorize_access',
+}
+
 has_permission = {
 	"Mobile App User": "mobile_app.mobileapp.doctype.mobile_app_user.mobile_app_user.has_permission",
+    "Mobile App Appointment": "mobile_app.online_permissions.has_permission",
+    "Patient Encounter": "mobile_app.online_permissions.has_permission",
+    "Healthcare Practitioner": "mobile_app.online_permissions.practitioner_has_permission",
+    "Practitioner Schedule": "mobile_app.online_permissions.schedule_has_permission",
+    "Doctor Availability Exception": "mobile_app.online_permissions.exception_has_permission",
 }
 
 # include js, css files in header of web template
@@ -172,7 +184,11 @@ has_permission = {
 # Permissions evaluated in scripted ways
 
 permission_query_conditions = {
-	"Mobile App Appointment": "mobile_app.mobileapp.doctype.mobile_app_appointment.mobile_app_appointment.get_permission_query_conditions",
+    "Mobile App Appointment": "mobile_app.online_permissions.appointment_query",
+    "Patient Encounter": "mobile_app.online_permissions.encounter_query",
+    "Healthcare Practitioner": "mobile_app.online_permissions.practitioner_query",
+    "Practitioner Schedule": "mobile_app.online_permissions.schedule_query",
+    "Doctor Availability Exception": "mobile_app.online_permissions.exception_query",
 }
 #
 # has_permission = {
@@ -347,6 +363,6 @@ doc_events.setdefault("Healthcare Settings", {})["validate"] = [
 doc_events.setdefault("Mobile Appointment Workflow", {})["validate"] = "mobile_app.opd_store.protect_workflow"
 
 # Durable token outbox and delivery reconciliation.
-scheduler_events = {"cron": {"* * * * *": ["mobile_app.token_notifications.process_pending"]}}
+scheduler_events = {"cron": {"* * * * *": ["mobile_app.token_notifications.process_pending", "mobile_app.consultation_notifications.process_pending", "mobile_app.opd_day_close.process_pending"]}}
 
 # Manual encounter finalization after OPD route completion.

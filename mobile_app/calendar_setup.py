@@ -4,11 +4,54 @@ import frappe
 
 
 def after_migrate():
+    setup_online_roles()
+    setup_doctor_profile_permissions()
     for role in ("Appointment Agent", "Appointment Manager", "Appointment Receptionist"):
         if not frappe.db.exists("Role", role):
             frappe.get_doc({"doctype": "Role", "role_name": role, "desk_access": 1}).insert(ignore_permissions=True)
     setup_calendar_indexes()
     setup_encounter_status()
+    frappe.clear_cache()
+
+
+def setup_online_roles():
+    """Grant access to the scoped page, without granting broad clinical DocType rights."""
+    from mobile_app.api.appointment_calendar import ONLINE_ROLES
+
+    for role in sorted(ONLINE_ROLES):
+        if not frappe.db.exists("Role", role):
+            frappe.get_doc({"doctype": "Role", "role_name": role, "desk_access": 1}).insert(ignore_permissions=True)
+    if frappe.db.exists("Page", "doctor-clinical"):
+        page = frappe.get_doc("Page", "doctor-clinical")
+        existing = {row.role for row in page.roles}
+        for role in sorted(ONLINE_ROLES - existing):
+            page.append("roles", {"role": role})
+        if ONLINE_ROLES - existing:
+            # Do not export a standard page while applying site permissions.
+            page.flags.ignore_mandatory = True
+            page.db_update()
+            page.update_children()
+    frappe.clear_cache()
+
+
+def setup_doctor_profile_permissions():
+    """Enable own-profile editing; query/document hooks enforce doctor ownership."""
+    from frappe.permissions import add_permission, update_permission_property
+    from mobile_app.api.appointment_calendar import ONLINE_DOCTOR_ROLE
+
+    for doctype, rights in {
+        "Healthcare Practitioner": ("read", "write"),
+        "Practitioner Schedule": ("read", "write", "create"),
+        "Doctor Availability Exception": ("read", "write", "create", "delete"),
+    }.items():
+        if not frappe.db.exists("DocType", doctype):
+            continue
+        if not frappe.db.exists("Custom DocPerm", {"parent": doctype, "role": ONLINE_DOCTOR_ROLE,
+                "permlevel": 0, "if_owner": 0}):
+            add_permission(doctype, ONLINE_DOCTOR_ROLE)
+        for right in rights:
+            update_permission_property(doctype, ONLINE_DOCTOR_ROLE, 0, right, 1)
+        frappe.clear_cache(doctype=doctype)
     frappe.clear_cache()
 
 

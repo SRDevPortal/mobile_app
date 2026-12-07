@@ -6,12 +6,52 @@ import json
 
 import frappe
 from mobile_app import opd_store as store
+from mobile_app.opd_day_close import india_today
 from frappe.utils import cint, getdate, now_datetime
 
 STAGES = ("Vitals", "Medical History", "Doctor Consultation")
 ROOM_FIELDS = ("vitals_room", "history_room", "consultation_room")
 MANAGERS = {"System Manager", "Appointment Manager"}
 STAFF = {"OPD Staff", "Appointment Receptionist", "Physician", "Healthcare Practitioner", "Mobile App Doctor"}
+DOCTOR_ROLES = {"Online Appointment Doctor", "Physician", "Healthcare Practitioner", "Mobile App Doctor"}
+
+
+def _doctor_only(user=None):
+    user = user or frappe.session.user
+    roles = set(frappe.get_roles(user)) if user != 'Guest' else set()
+    return user != 'Administrator' and bool(roles & DOCTOR_ROLES) and not bool(roles & MANAGERS)
+
+
+def _opd_practitioners(user=None):
+    user = user or frappe.session.user
+    if not _value('User', user, 'enabled'):
+        return set()
+    return set(_all('Healthcare Practitioner', filters={'user_id': user, 'status': 'Active',
+        'custom_accept_opd_appointments': 1}, pluck='name'))
+
+
+def _doctor_mapped_rooms(clinic, user=None):
+    practitioners = _opd_practitioners(user)
+    return {room.name for room in store.records('Room', {'clinic': clinic, 'enabled': 1})
+        if any(a.practitioner in practitioners for a in room.assignments)}
+
+
+def _doctor_routes(clinic, user=None):
+    mapped = _doctor_mapped_rooms(clinic, user)
+    # Match the doctor's actual assignments, never expand through shared rooms.
+    return [route for route in store.records('Route', {'clinic': clinic})
+        if cint(route.get('enabled', 1)) and any(step['room'] in mapped for step in _route_steps(route))]
+
+
+def _doctor_rooms(clinic, user=None):
+    routed = {step['room'] for route in _doctor_routes(clinic, user) for step in _route_steps(route)}
+    return {room.name for room in store.records('Room', {'clinic': clinic, 'enabled': 1}) if room.name in routed}
+
+
+def _visit_in_routes(visit, routes):
+    if visit.get('route_id'):
+        return any(route.name == visit.route_id for route in routes)
+    return any(route.get('department') and route.department == visit.department for route in routes)
 
 
 def _doc(*args, **kwargs):
@@ -52,11 +92,11 @@ def _roles():
 
 
 def _manager():
-    return frappe.session.user == "Administrator" or bool(_roles() & (MANAGERS | STAFF))
+    return not _doctor_only() and (frappe.session.user == "Administrator" or bool(_roles() & (MANAGERS | STAFF)))
 
 
 def _reception():
-    return _manager() or "Appointment Receptionist" in _roles()
+    return not _doctor_only() and (_manager() or "Appointment Receptionist" in _roles())
 
 
 def _require_manager():
@@ -68,7 +108,9 @@ def _require_reception():
 
 
 def _assigned_rooms(clinic):
-    # Every authorized OPD operator can select an enabled room; no staff mapping.
+    if _doctor_only():
+        return _doctor_rooms(clinic)
+    # Reception and OPD staff retain their existing shared room controls.
     return {r['name'] for r in store.records('Room', {'clinic':clinic,'enabled':1})}
 
 
@@ -87,6 +129,9 @@ def _access(clinic, display=False):
     doc = _doc("Clinic", clinic)
     if not doc.enabled or frappe.session.user == "Guest": frappe.throw("OPD clinic access denied.", frappe.PermissionError)
     if _branch_admin(): return doc
+    if _doctor_only():
+        if not display and _assigned_rooms(clinic): return doc
+        frappe.throw('Only rooms in your assigned OPD routes are available.', frappe.PermissionError)
     if (_reception() or _roles() & STAFF) and (doc.get('members') is None or frappe.session.user in doc.members): return doc
     if display and "OPD Display" in _roles() and any(x.user == frappe.session.user for x in doc.display_users): return doc
     frappe.throw("OPD staff or manager access is required.", frappe.PermissionError)
@@ -118,6 +163,12 @@ def _save(doc):
 def _get(dt, name, clinic):
     doc = _doc(dt, name)
     if doc.clinic != clinic: frappe.throw("The record belongs to another clinic.", frappe.PermissionError)
+    if _doctor_only() and dt in {'Room', 'Session', 'Visit'}:
+        room = doc.name if dt == 'Room' else doc.room if dt == 'Session' else doc.stages[doc.stage_index].room
+        if room not in _assigned_rooms(clinic):
+            frappe.throw('You can only view rooms in your assigned OPD routes.', frappe.PermissionError)
+        if dt == 'Visit' and not _visit_in_routes(doc, _doctor_routes(clinic)):
+            frappe.throw('This visit belongs to another OPD route.', frappe.PermissionError)
     return doc
 
 
@@ -130,6 +181,20 @@ def _mutation(fn):
         _access(clinic)
         if not request_id or len(request_id) > 100: frappe.throw("A request ID is required. Refresh and try again.")
         store.lock(None if fn.__name__ in {'save_branch', 'delete_branch', 'assign_appointment_branch'} else clinic)
+        if _doctor_only():
+            if fn.__name__ not in {'start_session', 'room_action', 'update_room_vitals'}:
+                frappe.throw('Doctors can only operate their mapped OPD room.', frappe.PermissionError)
+            if data.get('room'):
+                room = _get('Room', data['room'], clinic)
+                _room_assignment(room, frappe.session.user, data.get('practitioner'))
+            if data.get('session'):
+                session = _get('Session', data['session'], clinic)
+                if session.room not in _doctor_mapped_rooms(clinic):
+                    frappe.throw('You can only operate your mapped OPD room.', frappe.PermissionError)
+                if session.practitioner and session.practitioner not in _opd_practitioners():
+                    frappe.throw('This session is assigned to another doctor.', frappe.PermissionError)
+            if data.get('visit'):
+                _get('Visit', data['visit'], clinic)
         key = hashlib.sha256((clinic + ':' + frappe.session.user + ':' + request_id).encode()).hexdigest()
         fingerprint = hashlib.sha256(json.dumps(dict(data), sort_keys=True, default=str).encode()).hexdigest()
         existing = store.event_for_request(key)
@@ -315,15 +380,21 @@ def _visit_rows(visits):
 @frappe.whitelist()
 def bootstrap(room=None):
     if frappe.session.user == 'Guest': frappe.throw('Sign in to use OPD.', frappe.PermissionError)
+    from mobile_app.api.appointment_calendar import _can_access_online, MANAGER_ROLES
+    roles = _roles()
+    can_online = _can_access_online((frappe.session.user, roles,
+        frappe.session.user == 'Administrator' or bool(roles & MANAGER_ROLES)))
     clinics = []
     for row in _all('Clinic', filters={'enabled': 1}, fields=['name', 'clinic_name', 'code', 'address', 'timezone', 'revision']):
-        try: _access(row.name, display=True); clinics.append(row)
+        try: _access(row.name, display=not _doctor_only()); clinics.append(row)
         except frappe.PermissionError: frappe.clear_messages()
     room_clinic=None
     if room:
-        room_clinic=_doc('Room',room).clinic;_access(room_clinic)
+        room_clinic=_doc('Room',room).clinic;_access(room_clinic);_get('Room',room,room_clinic)
     return {'clinics': clinics, 'room_clinic':room_clinic, 'branch_admin': _branch_admin(), 'manager': _manager(), 'reception': _reception(), 'user': frappe.session.user,
-        'display_only': 'OPD Display' in _roles() and not (_roles() & STAFF or _manager())}
+        'can_online': can_online,
+        'doctor_only': _doctor_only(), 'can_opd': bool(clinics) and not ('OPD Display' in _roles() and not (_roles() & STAFF or _manager() or _doctor_only())),
+        'display_only': 'OPD Display' in _roles() and not (_roles() & STAFF or _manager() or _doctor_only())}
 
 
 @frappe.whitelist(methods=['POST'])
@@ -611,7 +682,7 @@ def patient_checkin_context(clinic, patient):
     _access(clinic); _require_reception()
     from datetime import timedelta
     from mobile_app.api.appointment_calendar import get_calendar
-    today = getdate()
+    today = india_today()
     matches = [row for row in get_calendar(today, today + timedelta(days=1))["appointments"]
         if row["source_doctype"] == "Patient Encounter" and row.get("patient") == patient
         and row["status"] == "Approved" and not row["online"] and row["clinic"] == clinic]
@@ -631,7 +702,7 @@ def patient_query(doctype, txt, searchfield, start, page_len, filters=None):
     from datetime import timedelta
     from mobile_app.api.appointment_calendar import get_calendar
 
-    today = getdate()
+    today = india_today()
     appointments = get_calendar(today, today + timedelta(days=1))["appointments"]
     # The calendar applies appointment permissions, effective workflow status and
     # branch assignment, and resolves linked mobile bookings to their encounter.
@@ -705,7 +776,7 @@ def check_in(clinic, request_id, department=None, doctor=None, patient=None, pat
                 finally: frappe.flags.opd_checkin = previous
                 return _visit_data(existing_visit)
         frappe.throw(f'This patient already has active OPD token {str(existing_visit.token_number).zfill(3)} for {existing_visit.department} with {existing_visit.consultation_doctor}. Open that visit to continue or change its room route or doctor.')
-    clinic_doc = _doc('Clinic', clinic); today = getdate()
+    clinic_doc = _doc('Clinic', clinic); today = india_today()
     if str(clinic_doc.token_date or '') != str(today): clinic_doc.token_date, clinic_doc.last_token = today, 0
     clinic_doc.last_token = cint(clinic_doc.last_token) + 1; clinic_doc.save(ignore_permissions=True)
     source_key = f'{source.doctype}:{source.name}' if source else f'walkin:{request_id}:{frappe.session.user}'
@@ -733,6 +804,8 @@ def check_in(clinic, request_id, department=None, doctor=None, patient=None, pat
 
 def _session(clinic, name, expected=None, require_controller=True):
     session = _get('Session', name, clinic)
+    if _doctor_only() and session.practitioner and session.practitioner not in _opd_practitioners():
+        frappe.throw('This session is assigned to another doctor.', frappe.PermissionError)
     if session.status == 'Closed': frappe.throw('This room session has ended.')
     if expected is not None: _version(session, expected)
     return session
@@ -740,7 +813,10 @@ def _session(clinic, name, expected=None, require_controller=True):
 
 def _room_assignment(room, user, practitioner):
     if not room.enabled: frappe.throw('This room is disabled.')
-    if not _value('User', user, 'enabled') or not (user == 'Administrator' or set(frappe.get_roles(user)) & (STAFF | MANAGERS)):
+    if _doctor_only(user):
+        if room.name not in _doctor_mapped_rooms(room.clinic, user) or (room.purpose == 'Doctor Consultation' and practitioner not in _opd_practitioners(user)):
+            frappe.throw('You can only operate your mapped OPD room as yourself.', frappe.PermissionError)
+    elif not _value('User', user, 'enabled') or not (user == 'Administrator' or set(frappe.get_roles(user)) & (STAFF | MANAGERS)):
         frappe.throw('An enabled OPD staff or manager account is required.', frappe.PermissionError)
     if room.purpose == 'Doctor Consultation' and not any(a.practitioner == practitioner for a in room.assignments):
         frappe.throw('Choose a consultation doctor configured for this room.')
@@ -761,7 +837,9 @@ def start_session(clinic, request_id, room, practitioner=None):
 
 def _claim_next(clinic,room,room_session,required=False):
     candidates=[]
+    routes = _doctor_routes(clinic) if _doctor_only() else None
     for item in store.records('Visit', {'clinic':clinic,'status':'Active'}):
+        if routes is not None and not _visit_in_routes(item, routes): continue
         stage=item.stages[item.stage_index]
         if stage.room==room.name and stage.state=='Waiting':
             candidates.append(item)
@@ -919,7 +997,8 @@ def _day_state(clinic, date):
 
 
 def _daily_visits(clinic, date=None, offset=0, page_length=100, search="", status="", active_only=0):
-    date = getdate(date)
+    _require_reception()
+    date = getdate(date) if date else india_today()
     offset = max(0,cint(offset)); page_length = min(200,max(1,cint(page_length)))
     counts = {'Total':0, 'Waiting':0, 'Called':0, 'In Progress':0, 'On Hold':0, 'Completed':0, 'Withdrawn':0}
     groups = frappe.db.sql("""SELECT opd_queue_status AS status, COUNT(*) AS total
@@ -979,7 +1058,7 @@ def queue_snapshot(clinic, date=None, offset=0, page_length=100, search="", stat
 @frappe.whitelist()
 def preview_end_day(clinic, date):
     _access(clinic); _require_manager()
-    date = getdate(date)
+    date = getdate(date) if date else india_today()
     if date > getdate(): frappe.throw('Cannot close a future day.')
     _, unfinished, sessions = _day_state(clinic, date)
     blocked = [v for v in unfinished if v.stages[v.stage_index].state in ('Called','In Progress')]
@@ -1024,6 +1103,15 @@ def _snapshot(clinic, include_visits=True):
     clinic_doc=_access(clinic); allowed=None if _reception() else _assigned_rooms(clinic)
     room_ids=_all('Room',filters={'clinic':clinic},pluck='name')
     rooms=[_room_data(_doc('Room',n)) for n in room_ids if allowed is None or n in allowed]
+    if _doctor_only():
+        practitioners = _opd_practitioners()
+        mapped_rooms = _doctor_mapped_rooms(clinic)
+        routes = _doctor_routes(clinic)
+        for room in rooms:
+            room['assignments'] = [a for a in room['assignments'] if a['practitioner'] in practitioners]
+            room['can_operate'] = room['name'] in mapped_rooms
+            room['route_names'] = [r.get('route_name') or r.get('department') or r.name for r in routes
+                if any(step['room'] == room['name'] for step in _route_steps(r))]
     practitioner_ids = list({a['practitioner'] for room in rooms for a in room['assignments']})
     fields = ['name', 'practitioner_name', 'image', 'department', 'designation']
     if frappe.get_meta('Healthcare Practitioner').has_field('sr_qualification'):
@@ -1041,9 +1129,15 @@ def _snapshot(clinic, include_visits=True):
             'practitioner_name': a['practitioner']}) for a in room['assignments']]
     sessions=_all('Session',filters={'clinic':clinic,'status':['!=','Closed']}, fields=['name','room','controller','practitioner','status','current_visit','revision','call_sequence'])
     sessions=[s for s in sessions if allowed is None or s.room in allowed]; visits=[]
+    if _doctor_only():
+        for session in sessions:
+            if session.current_visit and not _visit_in_routes(_doc('Visit', session.current_visit), routes):
+                session.current_visit = None
+                session['restricted_patient'] = True
+                next(room for room in rooms if room['name'] == session.room)['can_operate'] = False
     if include_visits:
         visits = _visit_rows([v for v in store.records('Visit', {'clinic':clinic,'status':'Active'})
-            if allowed is None or v.stages[v.stage_index].room in allowed])
+            if allowed is None or (v.stages[v.stage_index].room in allowed and _visit_in_routes(v, routes))])
     return {'sequence':clinic_doc.event_sequence,'rooms':rooms,'sessions':sessions,'visits':visits,
         'reception':_reception(),'manager':_manager(),'user':frappe.session.user,
         'controllers': [u.name for u in get_setup(clinic)['users']] if _manager() else []}
@@ -1220,6 +1314,7 @@ def room_vitals(clinic,session):
 @frappe.whitelist(methods=['POST'])
 @_mutation
 def add_vital_option(clinic,request_id,session,label,unit=''):
+    _require_manager()
     _session(clinic,session)
     label=str(label or '').strip();unit=str(unit or '').strip()
     options=[dict(x) for x in _vital_options(clinic)]
@@ -1273,6 +1368,7 @@ def update_room_vitals(clinic,request_id,session,expected_session_revision,visit
 @frappe.whitelist(methods=['POST'])
 @_mutation
 def delete_vital_option(clinic,request_id,session,option):
+    _require_manager()
     _session(clinic,session)
     options=[dict(x) for x in _vital_options(clinic)]
     if not any(x['id']==option for x in options):frappe.throw('This option has already been removed. Reopen Vitals.')
@@ -1321,7 +1417,7 @@ CHECKOUT_SECTIONS = {
 
 
 def _checkout_access():
-    if not (_branch_admin() or _roles().intersection({"Appointment Receptionist", "OPD Staff"})):
+    if _doctor_only() or not (_branch_admin() or _roles().intersection({"Appointment Receptionist", "OPD Staff"})):
         frappe.throw("Reception access is required for Check Out.", frappe.PermissionError)
 
 
@@ -1365,7 +1461,7 @@ def _checkout_documents(doc):
 @frappe.whitelist()
 def checkout_list(clinic, date=None):
     _access(clinic); _checkout_access()
-    date = getdate(date)
+    date = getdate(date) if date else india_today()
     visits = [v for v in store.records("Visit", {"clinic": clinic, "status": "Completed", "visit_date": str(date)})
               if _checkout_ready(v)]
     rows = sorted(_visit_rows(visits), key=lambda v: (str(v["visit_date"]), v["token"]))

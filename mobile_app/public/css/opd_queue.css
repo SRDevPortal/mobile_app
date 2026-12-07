@@ -364,3 +364,26 @@
     color:#64748b!important;stroke:#64748b!important;--icon-stroke:#64748b;
 }
 .opd-encounter-locked:focus-visible{outline:2px solid #64748b;outline-offset:3px}
+/* Keep the display within Desk and let narrow screens reflow instead of clipping. */
+body[data-route="opd-display"] .main-section {padding-bottom:0!important}
+body[data-route="opd-display"] .raven-chat {display:none}
+.opd-display-page.page-container {padding-top:0}
+.opd-root .opd-room-grid {grid-template-columns:repeat(auto-fit,minmax(min(290px,100%),1fr))}
+.opd-root .opd-purpose-grid {grid-template-columns:repeat(auto-fit,minmax(min(240px,100%),1fr))}
+@media(max-width:800px) {
+ .opd-display-page .opd-root.opd-smart-display:not(:fullscreen) {height:auto!important;min-height:calc(100dvh - var(--navbar-height,48px));overflow:visible}
+ .opd-smart-display > .opd-head {flex-wrap:wrap;padding:14px 12px;gap:14px}
+ .opd-smart-display .opd-head .opd-display-brand {flex-basis:100%!important;min-width:0}
+ .opd-smart-display .opd-head h1 {white-space:normal;font-size:20px}
+ .opd-smart-display .opd-actions {flex:1 1 100%;flex-wrap:wrap;min-width:0}
+ .opd-smart-display .opd-clock-block {text-align:left;margin-right:auto}
+ .opd-smart-display .opd-connection {max-width:180px}
+ .opd-smart-display > .opd-instruction-bar {flex-wrap:wrap;padding:12px;gap:8px}
+ .opd-smart-display .opd-instruction-bar > strong {white-space:normal}
+ .opd-smart-display > .opd-content {overflow:visible;flex:none;padding:16px 12px}
+ .opd-smart-display .opd-display-layout {grid-template-columns:minmax(0,1fr);gap:20px}
+ .opd-smart-display .opd-calling-panel {min-height:250px}
+ .opd-smart-display .opd-upcoming-card {min-height:220px}
+ .opd-smart-display .opd-upcoming-list {max-height:360px;overflow-y:auto}
+ .opd-smart-display > .opd-display-footer {align-items:flex-start;flex-wrap:wrap;padding:12px}
+}

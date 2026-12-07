@@ -12,6 +12,12 @@
  "page_name": "doctor-clinical",
  "roles": [
   {
+   "role": "Online Appointment Doctor"
+  },
+  {
+   "role": "Online Appointment Manager"
+  },
+  {
    "role": "System Manager"
   },
   {

@@ -42,6 +42,88 @@ class TestOPDQueue(unittest.TestCase):
         frappe.set_user(self.original_user)
 
     def req(self): return frappe.generate_hash(length=20)
+
+    def test_automatic_day_close_preserves_history_and_current_day(self):
+        from mobile_app import opd_day_close as closing
+        from datetime import timedelta
+        today = closing.india_today()
+        old = self.visit()
+        active_room = self.open_room(1)
+        self.act(active_room, 'call_next')
+        self.act(active_room, 'start')
+        empty_room = self.open_room(4)
+        current = self.visit(1)
+        new_room = self.open_room(3)
+        frappe.flags.in_opd_mutation = True
+        try:
+            visit = store.get('Visit', old['name'])
+            visit.visit_date = str(today - timedelta(days=2))
+            api._save(visit)
+            for name in (active_room, empty_room):
+                room = store.get('Session', name)
+                room.started_at = str(frappe.utils.now_datetime() - timedelta(days=2))
+                api._save(room)
+        finally:
+            frappe.flags.in_opd_mutation = False
+        result = closing.close_previous_day(self.clinic)
+        self.assertEqual(result['closed_visits'], [old['name']])
+        self.assertCountEqual(result['closed_rooms'], [active_room, empty_room])
+        saved = store.get('Visit', old['name'])
+        self.assertEqual(saved.status, 'Withdrawn')
+        self.assertEqual(saved.stages[0].state, 'On Hold')
+        self.assertFalse(saved.stages[0].get('completed_at'))
+        self.assertIn('Asia/Kolkata', saved.close_reason)
+        self.assertEqual(store.get('Visit', current['name']).status, 'Active')
+        self.assertTrue(store.get('Session', new_room))
+        sequence = store.get('Clinic', self.clinic).event_sequence
+        self.assertEqual(closing.close_previous_day(self.clinic)['closed_visits'], [])
+        self.assertEqual(store.get('Clinic', self.clinic).event_sequence, sequence)
+
+    def test_automatic_day_close_keeps_old_room_serving_new_day_patient(self):
+        from mobile_app import opd_day_close as closing
+        from datetime import timedelta
+        visit = self.visit()
+        room = self.open_room(1)
+        self.act(room, 'call_next')
+        frappe.flags.in_opd_mutation = True
+        try:
+            session = store.get('Session', room)
+            session.started_at = str(frappe.utils.now_datetime() - timedelta(days=1))
+            api._save(session)
+        finally:
+            frappe.flags.in_opd_mutation = False
+        self.assertEqual(closing.close_previous_day(self.clinic)['closed_rooms'], [])
+        self.assertEqual(store.get('Session', room).current_visit, visit['name'])
+
+    def test_automatic_day_close_rolls_back_on_failure(self):
+        from mobile_app import opd_day_close as closing
+        from datetime import timedelta
+        visit = self.visit()
+        frappe.flags.in_opd_mutation = True
+        try:
+            old = store.get('Visit', visit['name'])
+            old.visit_date = str(closing.india_today() - timedelta(days=1))
+            api._save(old)
+        finally:
+            frappe.flags.in_opd_mutation = False
+        with patch.object(frappe, 'publish_realtime', side_effect=RuntimeError('Test failure')):
+            with self.assertRaises(RuntimeError):
+                closing.close_previous_day(self.clinic)
+        self.assertEqual(store.get('Visit', visit['name']).status, 'Active')
+        self.assertFalse(frappe.flags.in_opd_mutation)
+
+    def test_india_day_boundary_independent_of_server_timezone(self):
+        from mobile_app import opd_day_close as closing
+        from datetime import datetime, timezone, date
+        instant = datetime(2026, 12, 7, 18, 29, 59, tzinfo=timezone.utc)
+        class Clock:
+            @staticmethod
+            def now(tz): return instant.astimezone(tz)
+        with patch.object(closing, 'datetime', Clock), patch.object(closing, 'get_system_timezone', return_value='UTC'):
+            self.assertEqual(closing.india_today(), date(2026, 12, 7))
+            instant = datetime(2026, 12, 7, 18, 30, tzinfo=timezone.utc)
+            self.assertEqual(closing.india_today(), date(2026, 12, 8))
+            self.assertEqual(closing.india_date('2026-12-07 18:30:00'), date(2026, 12, 8))
     def visit(self,index=0,request=None):
         patient="OPD Test Patient " + self.req()
         frappe.get_doc({"doctype":"Patient","name":patient,"first_name":patient,"patient_name":patient}).db_insert()
@@ -117,6 +199,136 @@ class TestOPDQueue(unittest.TestCase):
         frappe.set_user('Guest')
         for fn in (api.get_setup,api.snapshot,api.display_snapshot):
             with self.assertRaises(frappe.PermissionError): fn(self.clinic)
+
+    def opd_doctor_user(self, role='Online Appointment Doctor'):
+        user = self.user(role)
+        frappe.db.set_value('Healthcare Practitioner', self.doctors[0],
+            {'user_id': user, 'custom_accept_opd_appointments': 1})
+        return user
+
+    def test_doctor_bootstrap_and_snapshot_include_complete_assigned_route(self):
+        user = self.opd_doctor_user()
+        frappe.set_user(user)
+        boot = api.bootstrap(room=self.rooms['6'])
+        self.assertTrue(boot['can_opd'])
+        self.assertTrue(boot['doctor_only'])
+        self.assertFalse(boot['manager'])
+        self.assertFalse(boot['reception'])
+        self.assertEqual([c.name for c in boot['clinics']], [self.clinic])
+        self.assertEqual({r['name'] for r in api.snapshot(self.clinic)['rooms']}, {self.rooms[n] for n in ('1','4','6')})
+        for number in ('1', '4', '6'):
+            self.assertEqual(api.bootstrap(room=self.rooms[number])['room_clinic'],self.clinic)
+        for number in ('3', '5'):
+            with self.assertRaises(frappe.PermissionError): api.bootstrap(room=self.rooms[number])
+
+    def test_doctor_requires_enabled_opd_profile_and_routed_room(self):
+        user = self.opd_doctor_user()
+        frappe.set_user(user)
+        for field, value, restore in [('custom_accept_opd_appointments', 0, 1),
+                ('status', 'Disabled', 'Active'), ('user_id', None, user)]:
+            frappe.db.set_value('Healthcare Practitioner', self.doctors[0], field, value)
+            self.assertFalse(api.bootstrap()['can_opd'])
+            with self.assertRaises(frappe.PermissionError): api.snapshot(self.clinic)
+            frappe.db.set_value('Healthcare Practitioner', self.doctors[0], field, restore)
+        with patch.object(api, '_route_steps', return_value=[]):
+            self.assertFalse(api.bootstrap()['can_opd'])
+        with patch.object(api, '_opd_practitioners', return_value=set()):
+            with self.assertRaises(frappe.PermissionError): api.start_session(self.clinic,self.req(),self.rooms['6'],self.doctors[0])
+
+    def test_doctor_cannot_read_other_room_patient_or_session(self):
+        visit = self.visit(1)
+        session = self.open_room(3)
+        user = self.opd_doctor_user()
+        frappe.set_user(user)
+        self.assertEqual(api.snapshot(self.clinic)['visits'], [])
+        self.assertEqual(api.snapshot(self.clinic)['sessions'], [])
+        for fn in (api.get_visit, api.patient_overview):
+            with self.assertRaises(frappe.PermissionError): fn(self.clinic, visit['name'])
+        with self.assertRaises(frappe.PermissionError): api.patient_records(self.clinic,visit['name'],'encounters')
+        with self.assertRaises(frappe.PermissionError): api.room_vitals(self.clinic, session)
+        with self.assertRaises(frappe.PermissionError): self.act(session, 'pause')
+        with self.assertRaises(frappe.PermissionError): self.open_room(5, 1)
+        for fn in (api.daily_visits, api.queue_snapshot, api.display_snapshot, api.get_setup, api.checkout_list):
+            with self.assertRaises(frappe.PermissionError): fn(self.clinic)
+
+    def test_doctor_can_operate_own_room_and_retries_cannot_bypass_revocation(self):
+        visit = self.visit()
+        for number in (1, 4):
+            session = self.open_room(number)
+            self.act(session,'call_next');self.act(session,'start');self.act(session,'complete');self.act(session,'end')
+        user = self.opd_doctor_user()
+        frappe.set_user(user)
+        request = dict(clinic=self.clinic,request_id=self.req(),room=self.rooms['6'],practitioner=self.doctors[0])
+        opened = api.start_session(**request)
+        self.assertEqual(api.start_session(**request), opened)
+        session = opened['session']
+        self.assertEqual(self.act(session,'call_next')['visit'], visit['name'])
+        self.act(session,'start')
+        self.assertEqual(api.room_vitals(self.clinic,session)['visit'],visit['name'])
+        self.act(session,'complete');self.act(session,'end')
+        self.assertEqual(api.get_visit(self.clinic,visit['name'])['status'],'Completed')
+        frappe.db.set_value('Healthcare Practitioner',self.doctors[0],'custom_accept_opd_appointments',0)
+        with self.assertRaises(frappe.PermissionError): api.start_session(**request)
+
+    def test_doctor_cannot_select_another_doctor_in_shared_room(self):
+        user = self.opd_doctor_user()
+        room = api._doc('Room',self.rooms['6'])
+        room.assignments.append(frappe._dict(practitioner=self.doctors[1]))
+        frappe.flags.in_opd_mutation=True
+        try: api._save(room)
+        finally: frappe.flags.in_opd_mutation=False
+        frappe.set_user(user)
+        assignments=next(r for r in api.snapshot(self.clinic)['rooms'] if r['name']==room.name)['assignments']
+        self.assertEqual(assignments,[{'practitioner':self.doctors[0]}])
+        with self.assertRaises(frappe.PermissionError): api.start_session(self.clinic,self.req(),room.name,self.doctors[1])
+
+    def test_legacy_doctor_roles_are_scoped_but_managers_retain_access(self):
+        user = self.opd_doctor_user()
+        frappe.set_user(user)
+        for role in api.DOCTOR_ROLES:
+            self.roles[user]=[role]
+            self.assertEqual(api._assigned_rooms(self.clinic),{self.rooms[n] for n in ('1','4','6')})
+            self.assertFalse(api._manager())
+        self.roles[user]=['Online Appointment Doctor','System Manager']
+        self.assertFalse(api.bootstrap()['doctor_only'])
+        self.assertEqual(len(api.snapshot(self.clinic)['rooms']),5)
+
+    def test_doctor_can_access_assigned_nonconsultation_room(self):
+        user = self.opd_doctor_user()
+        room = api._doc('Room',self.rooms['1'])
+        room.set('assignments',[{'practitioner':self.doctors[0]}])
+        frappe.flags.in_opd_mutation=True
+        try: api._save(room)
+        finally: frappe.flags.in_opd_mutation=False
+        frappe.set_user(user)
+        self.assertEqual(api._assigned_rooms(self.clinic),set(self.rooms.values()))
+        self.open_room(1)
+
+    def test_route_visibility_does_not_expand_through_shared_rooms(self):
+        own = self.visit()
+        other = self.visit(1)
+        session = self.open_room(1)
+        user = self.opd_doctor_user()
+        frappe.set_user(user)
+        snapshot = api.snapshot(self.clinic)
+        self.assertEqual({v['name'] for v in snapshot['visits']},{own['name']})
+        self.assertEqual({r['name'] for r in snapshot['rooms'] if r['can_operate']},{self.rooms['6']})
+        self.assertEqual(api.get_visit(self.clinic,own['name'])['name'],own['name'])
+        with self.assertRaises(frappe.PermissionError): api.get_visit(self.clinic,other['name'])
+        with self.assertRaises(frappe.PermissionError): self.open_room(4)
+        with self.assertRaises(frappe.PermissionError): self.act(session,'pause')
+
+    def test_shared_room_session_does_not_expose_other_route_patient(self):
+        other = self.visit(1)
+        session = self.open_room(1)
+        self.act(session,'call_next')
+        user = self.opd_doctor_user()
+        frappe.set_user(user)
+        snapshot=api.snapshot(self.clinic)
+        self.assertEqual(snapshot['visits'],[])
+        self.assertIsNone(snapshot['sessions'][0]['current_visit'])
+        self.assertTrue(snapshot['sessions'][0]['restricted_patient'])
+        with self.assertRaises(frappe.PermissionError): api.room_vitals(self.clinic,session)
 
     def test_busy_room_assignment_cannot_change(self):
         self.visit(); session=self.open_room(1); self.act(session,'call_next')

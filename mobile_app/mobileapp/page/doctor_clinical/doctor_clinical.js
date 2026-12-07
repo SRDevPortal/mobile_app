@@ -45,26 +45,64 @@
             if (this.viewName === "appointmentRange" && !this.customRange) this.viewName = "agendaWeek";
             this.zoom = zoomLevels.includes(saved?.zoom) ? saved.zoom : 100;
             this.initialLookup = !saved;
-            this.doctor = ""; this.channel = "All"; this.queue = "All"; this.search = ""; this.rows = []; this.doctors = [];
+            this.doctor = ""; this.channel = "OPD"; this.queue = "All"; this.search = ""; this.rows = []; this.doctors = [];
             this.request = 0; this.detailRequest = 0; this.colors = {};
             this.canCreate = frappe.model.can_create("Patient Encounter");
-            this.opdOnly = (frappe.user_roles || []).includes("OPD Staff") && !(frappe.user_roles || []).some(r => ["System Manager","Appointment Manager","Appointment Receptionist","Agent","Appointment Agent","Physician","Healthcare Practitioner","Mobile App Doctor"].includes(r));
+            const roles = frappe.user_roles || [];
+            this.ownOnlineAppointments = frappe.session.user !== "Administrator" && roles.some(r => ["Online Appointment Doctor", "Mobile App Doctor", "Physician", "Healthcare Practitioner"].includes(r)) && !roles.some(r => ["System Manager", "Appointment Manager", "Online Appointment Manager"].includes(r));
+            const calendarRoles = ["System Manager", "Appointment Manager", "Appointment Receptionist", "OPD Staff", "Agent", "Appointment Agent", "Physician", "Healthcare Practitioner", "Mobile App Doctor"];
+            this.onlineOnly = frappe.session.user !== "Administrator" && roles.some(r => ["Online Appointment Doctor", "Online Appointment Manager"].includes(r)) && !roles.some(r => calendarRoles.includes(r));
+            this.opdOnly = (frappe.user_roles || []).includes("OPD Staff") && !(frappe.user_roles || []).some(r => ["System Manager","Appointment Manager","Appointment Receptionist","Agent","Appointment Agent","Physician","Healthcare Practitioner","Mobile App Doctor","Online Appointment Doctor","Online Appointment Manager"].includes(r));
             if (this.opdOnly) this.section = "opd";
             this.render();
-            this.canOPD = frappe.session.user === "Administrator" || (frappe.user_roles || []).some(r => ["System Manager", "Appointment Manager", "OPD Staff", "Appointment Receptionist", "Physician", "Healthcare Practitioner", "Mobile App Doctor"].includes(r));
+            this.$root[0].addEventListener("error", event => {
+                const image = event.target;
+                if (image.matches?.("img[data-doctor-initials]")) image.replaceWith(document.createTextNode(image.dataset.doctorInitials));
+            }, true);
+            this.canOPD = false;
+            this.canOnline = !this.ownOnlineAppointments && !this.opdOnly;
             this.$root.find('[data-action="opd"]').toggle(this.canOPD);
             this.$root.find('[data-action="settings"], [data-action="online"]').toggle(!this.opdOnly);
+            this.$root.find('[data-action="online"], [data-channel="Online"]').toggle(this.canOnline);
             this.bind();
-            frappe.xcall('mobile_app.api.opd_queue.bootstrap').then(boot=>{
+            $(window).off("focus.appointmentCalendarIdentity").on("focus.appointmentCalendarIdentity", () => {
+                if (activeRoute()) {this.checkSessionUser();this.refreshOnlineAccess();}
+            });
+            this.opdAccessReady = frappe.xcall('mobile_app.api.opd_queue.bootstrap').then(boot=>{
+                this.canOPD = Boolean(boot.can_opd);
+                this.applyOnlineAccess(Boolean(boot.can_online));
+                this.canSetBranch = Boolean(boot.reception);
+                this.$root.find('[data-action="opd"]').toggle(this.canOPD);
                 this.$root.find('.ac-branch-filter').html('<option value="">All branches</option>'+boot.clinics.map(c=>`<option value="${esc(c.name)}">${esc(c.clinic_name)}</option>`).join(''));
+                if (frappe.get_route()[1] === 'room') {
+                    if (this.canOPD) this.show();
+                    else if (this.onlineOnly) this.switchSection('online');
+                }
+                if (this.opdOnly && this.canOPD) this.switchSection('opd');
+                if (this.onlineOnly && frappe.get_route()[1] !== 'room') this.switchSection(this.canOnline ? 'online' : this.canOPD ? 'opd' : 'doctors');
             }).catch(()=>this.$root.find('.ac-branch-filter').hide());
             this.$root.on('change','.ac-branch-filter',e=>{this.branchFilter=e.target.value;this.refilter();});
             this.initCalendar();
+            this.calendarResizeObserver = new ResizeObserver(() => {
+                cancelAnimationFrame(this.calendarResizeFrame);
+                this.calendarResizeFrame = requestAnimationFrame(() => {
+                    if (activeRoute() && !["online", "doctors", "opd", "settings"].includes(this.section)) {
+                        const height = this.height();
+                        if (this.$cal.fullCalendar("option", "height") !== height) this.$cal.fullCalendar("option", "height", height);
+                    }
+                });
+            });
+            this.calendarResizeObserver.observe(this.$root.find('.ac-calendar-area')[0]);
+            if (this.onlineOnly) {
+                this.$root.find('[data-action="calendar"], [data-action="encounters"], [data-action="opd"], [data-action="settings"], [data-action="new"], [data-action="display"]').hide();
+                if (frappe.get_route()[1] !== 'room') this.switchSection(this.canOnline ? "online" : "doctors");
+            }
             if (this.opdOnly) { this.$root.find('[data-action="calendar"], [data-action="doctors"], [data-action="encounters"]').hide(); this.switchSection("opd"); }
             mobile_app.realtime.watch("calendar", ["Mobile App Appointment", "Patient Encounter",
                 "Mobile Appointment Workflow", "Healthcare Practitioner", "Patient", "Clinic Appointment"],
                 () => activeRoute() && $(this.wrapper).is(":visible"),
                 () => {
+                    this.refreshOnlineAccess();
                     if (this.loading || this.mutating) return false;
                     // The manifest includes doctor and patient changes; preserve cached revisions.
                     return this.fetch(false, true);
@@ -73,6 +111,27 @@
                     const start=this.range.start.format("YYYY-MM-DD"), end=this.range.end.format("YYYY-MM-DD");
                     return message.calendar_dates.some(date => start <= date && date < end);
                 });
+        }
+        async refreshOnlineAccess() {
+            if (this.onlineAccessLoading) return;
+            this.onlineAccessLoading = true;
+            try {
+                const access = await frappe.xcall(`${API}.get_online_access`);
+                this.applyOnlineAccess(Boolean(access.can_online));
+            } catch(error) {if(this.ownOnlineAppointments)this.applyOnlineAccess(false);}
+            finally {this.onlineAccessLoading=false;}
+        }
+        applyOnlineAccess(allowed) {
+            this.canOnline = allowed && !this.opdOnly;
+            this.$root.find('[data-action="online"], [data-channel="Online"]').toggle(this.canOnline);
+            if (!this.canOnline) {
+                this.rows = this.rows.filter(row=>!row.online);
+                if(this.selected?.online)this.close();
+                if(this.calendarFilters?.channel==='Online')this.calendarFilters.channel='OPD';
+                if(this.channel==='Online')this.channel='OPD';
+                if(this.section==='online')this.switchSection(this.canOPD?'opd':'doctors');
+                this.syncChannelControls();
+            }
         }
         rememberView() {
             if (this.initialLookup || this.section === "online") return;
@@ -120,7 +179,11 @@
                         <div class="ac-legend"><h2>APPOINTMENT STATUS</h2>${["Pending", "Approved", "Checked In", "Completed", "Cancelled"].map(s => `<div>${statusMark(s)}${s}</div>`).join("")}</div>
                         <p class="ac-sidebar-note">Select a doctor to filter the calendar. Select a booking to review it.</p>
                     </aside><section class="ac-calendar-area" aria-label="Appointment calendar">
-                        <div class="ac-calendar-tools"><select class="ac-branch-filter" aria-label="Appointment branch"><option value="">All branches</option></select><div class="ac-zoom" role="group" aria-label="Calendar time scale">
+                        <div class="ac-calendar-tools">
+                            <div class="ac-channels" role="group" aria-label="Appointment type">
+                                ${["OPD", "Online"].map(channel => `<button type="button" class="ac-btn${this.channel === channel ? " selected" : ""}" data-channel="${channel}" aria-pressed="${this.channel === channel}">${channel}</button>`).join("")}
+                            </div>
+                            <select class="ac-branch-filter" aria-label="Appointment branch"><option value="">All branches</option></select><div class="ac-zoom" role="group" aria-label="Calendar time scale">
                             <span>Time scale</span>
                             ${this.button("zoom-out", "&minus;", "ac-icon-btn", 'aria-label="Zoom out calendar" title="Zoom out: see more hours"')}
                             ${this.button("zoom-reset", `${this.zoom}%`, "ac-zoom-value", 'aria-label="Reset calendar zoom to 100 percent" title="Reset to 100%"')}
@@ -138,6 +201,10 @@
             this.$settings = $('<section class="ac-settings-view" hidden aria-label="Settings"></section>').appendTo(this.$root.find(".ac-main"));
             this.$settings.on('click','[data-setting]',async event=>{
                 const action=$(event.currentTarget).attr('data-setting');
+                if(action==='online-consultation') {
+                    await frappe.require('/assets/mobile_app/js/consultation_settings.js');
+                    return mobile_app.openConsultationSettings();
+                }
                 if(action.startsWith('disease-')) return this.editDisease(action,$(event.currentTarget));
                 const clinic=this.$settings.find('[data-settings-branch]').val();
                 if(!clinic && action!=='add-branch' && action!=='manage-branches') return frappe.msgprint('Select a branch first.');
@@ -180,7 +247,12 @@
             }, {passive: false});
             this.$root.on("click", "[data-action]", e => this.action($(e.currentTarget).data("action"), $(e.currentTarget)));
             this.$root.on("click", "[data-doctor]", e => {this.doctor = $(e.currentTarget).attr("data-doctor"); this.refilter();});
-            this.$root.on("click", "[data-channel]", e => {this.channel = $(e.currentTarget).attr("data-channel"); this.refilter();});
+            this.$root.on("click", "[data-channel]", e => {
+                const channel = $(e.currentTarget).attr("data-channel");
+                if (!["OPD", "Online"].includes(channel) || this.section === "online") return;
+                if (channel === 'Online' && !this.canOnline) return;
+                this.channel = channel; this.refilter();
+            });
             this.$root.on("click", "[data-queue]", e => {this.queue = $(e.currentTarget).attr("data-queue"); this.refilter();});
             this.$root.on("click", "[data-booking]", e => this.open(this.rows.find(r => r.id === $(e.currentTarget).attr("data-booking"))));
             this.$root.find(".ac-search").on("input", e => {this.search = e.target.value.trim().toLowerCase(); this.refilter();});
@@ -222,7 +294,16 @@
             else this.$cal.fullCalendar("changeView", "appointmentRange", this.rangeGrid());
             this.$cal.fullCalendar("option", "height", this.height());
         }
-        height() { return Math.max(380, window.innerHeight - (this.viewName === "appointmentRange" ? 308 : 258)); }
+        height() {
+            if (window.innerWidth <= 800) return Math.max(320, Math.min(520, window.innerHeight * .55));
+            const area = this.$root.find('.ac-calendar-area')[0];
+            if (area?.clientHeight) {
+                const style = getComputedStyle(this.$cal[0]);
+                return Math.max(160, Math.floor(area.clientHeight - this.$root.find('.ac-calendar-tools').outerHeight(true)
+                    - parseFloat(style.paddingTop || 0) - parseFloat(style.paddingBottom || 0)));
+            }
+            return Math.max(160, window.innerHeight - 258);
+        }
         renderZoom() {
             const month = ["month", "appointmentRange"].includes(this.viewName);
             this.$root.find('[data-action="zoom-out"]').prop("disabled", month || this.zoom === zoomLevels[0]);
@@ -314,12 +395,25 @@
             return sections;
         }
         sectionKey(section) { return `${section.start}:${section.end}`; }
+        checkSessionUser(serverUser) {
+            const cookieUser = frappe.get_cookie("user_id");
+            if ((!cookieUser || cookieUser === frappe.session.user) && (!serverUser || serverUser === frappe.session.user)) return true;
+            this.rows = []; this.doctors = []; this.selected = null;
+            this.revisions?.clear(); ++this.request; ++this.detailRequest;
+            this.calendarXHR?.abort();
+            this.$root.empty().text("Your login changed. Reloading your appointments…");
+            window.location.reload();
+            return false;
+        }
         async calendarRead(method, data) {
+            if (!this.checkSessionUser()) throw new Error("The logged-in user changed.");
             this.calendarXHR = $.ajax({
                 url: `/api/method/${API}.${method}`, type: "POST", dataType: "json",
                 headers: {"X-Frappe-CSRF-Token": frappe.csrf_token}, timeout: 45000, data,
             });
-            return (await this.calendarXHR)?.message;
+            const response = (await this.calendarXHR)?.message;
+            if (!this.checkSessionUser(response?.user)) throw new Error("The logged-in user changed.");
+            return response;
         }
         async loadCalendarRange(start, end) {
             const data = await this.calendarRead("get_calendar", {start, end});
@@ -351,12 +445,13 @@
             this.rows = this.rows.filter(row => !incoming.has(row.id) && (row.date < section.start || row.date >= section.end))
                 .concat(data.appointments);
             this.doctors = data.doctors; this.canAssign = data.can_assign;
+            if (typeof data.can_online === 'boolean') this.applyOnlineAccess(data.can_online);
             this.hasLoadedData = true;
             if (this.selected && this.selected.date >= section.start && this.selected.date < section.end &&
                 !data.appointments.some(row => row.id === this.selected.id)) this.close();
             this.receptionOnly = Boolean(data.reception_only);
             this.$root.find('[data-action="new"], [data-action="encounters"]').prop("hidden", this.receptionOnly);
-            this.$root.find(".ac-main > .ac-topbar .ac-subtitle").text(this.section === "online" ? "Online appointments grouped by doctor" : this.receptionOnly ? "Approved appointments and completed check-ins" : "Bookings, approvals and patient queue");
+            this.$root.find(".ac-main > .ac-topbar .ac-subtitle").text(this.section === "online" ? (this.ownOnlineAppointments ? "Your online appointments" : "Online appointments grouped by doctor") : this.receptionOnly ? "Approved appointments and completed check-ins" : "Bookings, approvals and patient queue");
             if (this.receptionOnly && !["All", "Approved", "Checked In", "Completed"].includes(this.queue)) this.queue = "All";
             this.$root.find(".ac-timezone").text(data.timezone);
             this.$root.find(".ac-notice").prop("hidden", true);
@@ -436,7 +531,8 @@
                 }
                 this.loading = false; this.hasLoadedData = true;
                 this.renderQueue();
-                this.$root.find(".ac-update").text(`${this.rows.length} bookings in this period | Updated ${moment().format("h:mm A")}`);
+                this.lastUpdated = moment().format("h:mm A");
+                this.updateFilteredCount();
                 if (completed && this.selected && !this.mutating) this.open(this.selected, true);
             } catch (e) {
                 if (serial !== this.request) return;
@@ -468,10 +564,10 @@
         matches(r, includeQueue = true, includeDoctor = true) {
             const stages = {Pending:"Pending", Approved:"Approved", Cancelled:"Cancelled", "Checked In":"Checked In", Completed:"Completed"};
             return (!this.range || (r.date >= this.range.start.format("YYYY-MM-DD") && r.date < this.range.end.format("YYYY-MM-DD"))) &&
-                (this.section === "online" ? r.online : (!this.branchFilter || r.clinic === this.branchFilter)) &&
+                (this.channel === "Online" || !this.branchFilter || r.clinic === this.branchFilter) &&
                 (!includeDoctor || !this.doctor || r.doctor_id === this.doctor) &&
                 (!includeQueue || this.queue === "All" || r.status === stages[this.queue]) &&
-                (this.channel === "All" || (this.channel === "Online") === r.online) &&
+                ((this.channel === "Online") === r.online) &&
                 this.matchesSearch(r);
         }
         matchesSearch(r) {
@@ -496,11 +592,23 @@
             });
         }
         refilter() {
+            this.syncChannelControls();
             this.close(); this.renderDoctors(); this.renderQueue();
             this.$cal.fullCalendar("rerenderEvents");
+            if (!this.loading && this.hasLoadedData) this.updateFilteredCount();
+        }
+        syncChannelControls() {
+            this.$root.find("[data-channel]").each((_, button) => {
+                const selected = button.dataset.channel === this.channel;
+                $(button).toggleClass("selected", selected).attr("aria-pressed", String(selected));
+            });
+            this.$root.find(".ac-branch-filter").prop("disabled", this.channel === "Online").val(this.branchFilter || "");
+        }
+        updateFilteredCount() {
+            this.$root.find(".ac-update").text(`${this.filtered().length} ${this.channel} bookings displayed | Updated ${this.lastUpdated || moment().format("h:mm A")}`);
         }
         renderDoctors() {
-            const groups = new Map(this.doctors.map(d => [d.id, {name: d.name, count: 0, awaiting: 0}]));
+            const groups = new Map(this.doctors.map(d => [d.id, {...d, count: 0, awaiting: 0}]));
             this.rows.forEach(r => {
                 if (!groups.has(r.doctor_id)) groups.set(r.doctor_id, {name: r.doctor_name, count: 0, awaiting: 0});
             });
@@ -514,15 +622,22 @@
             const total = [...groups.values()].reduce((sum, d) => sum + d.count, 0);
             const awaiting = [...groups.values()].reduce((sum, d) => sum + d.awaiting, 0);
             const counts = (count, waiting) => `<span class="ac-doctor-counts" title="${count} displayed appointments; ${waiting} awaiting check-in"><b class="ac-doctor-total">${count}</b><small><span class="ac-doctor-awaiting">${waiting}</span> awaiting</small></span>`;
-            this.$root.find(".ac-doctor-list").html(`<button class="ac-doctor ${!this.doctor ? "selected" : ""}" data-doctor=""><span>All doctors</span>${counts(total, awaiting)}</button>` +
-                [...groups].sort((a,b) => a[1].name.localeCompare(b[1].name)).map(([id,d]) => `<button class="ac-doctor ${this.doctor === id ? "selected" : ""}" data-doctor="${esc(id)}" title="${esc(d.name)}"><span class="ac-doctor-name"><i style="background:${this.color(id)}"></i>${esc(d.name)}</span>${counts(d.count, d.awaiting)}</button>`).join(""));
+            this.$root.find(".ac-doctor-list").html(`<button class="ac-doctor ${!this.doctor ? "selected" : ""}" data-doctor=""><span>${this.ownOnlineAppointments && this.section === "online" ? "My appointments" : "All doctors"}</span>${counts(total, awaiting)}</button>` +
+                [...groups].sort((a,b) => a[1].name.localeCompare(b[1].name)).map(([id,d]) => `<button class="ac-doctor ${this.doctor === id ? "selected" : ""}" data-doctor="${esc(id)}" title="${esc(d.name)}"><span class="ac-doctor-name"><i style="background:${this.color(id)}"></i><span>${esc(d.name)}${this.section==='online'?this.onlineDoctorStatus(d):''}</span></span>${counts(d.count, d.awaiting)}</button>`).join(""));
+        }
+        onlineDoctorStatus(doctor) {
+            const enabled = Boolean(Number(doctor.accepts_online_appointments ?? doctor.custom_accept_online_appointments ?? 0));
+            return `<span class="ac-online-availability ${enabled?'is-active':'is-inactive'}" title="${enabled?'Accepts online appointments':'Does not accept online appointments'}">${enabled?'Active':'Inactive'}</span>`;
+        }
+        doctorPhoto(d) {
+            const initials=(d.name || "Doctor").replace(/^Dr\.?\s+/i, "").split(/\s+/).filter(Boolean).slice(0,2).map(v=>v[0]).join("");
+            return typeof d.image === "string" && /^(\/(?!\/)|https?:\/\/)/i.test(d.image) ? `<img src="${esc(d.image)}" alt="${esc(d.name)}" data-doctor-initials="${esc(initials)}" loading="lazy">` : esc(initials);
         }
         onlineDoctorProfile(d, count, banner = false) {
-            const initials=(d.name || "Doctor").split(/\s+/).filter(Boolean).slice(0,2).map(v=>v[0]).join("");
-            const photo=typeof d.image === "string" && /^(\/(?!\/)|https?:\/\/)/i.test(d.image) ? `<img src="${esc(d.image)}" alt="" loading="lazy">` : esc(initials);
+            const photo=this.doctorPhoto(d);
             const diseases=d.diseases?.length ? d.diseases : (d.department || '').split('/').map(v=>v.trim()).filter(Boolean);
-            if(banner) return `<span class="ac-banner-avatar">${photo}</span><div class="ac-banner-bio"><div class="ac-banner-name"><strong>${esc(d.name)}</strong></div>${d.sr_qualification ? `<div class="ac-banner-qualification">${esc(d.sr_qualification)}</div>` : ''}<div class="ac-banner-diseases">${diseases.map(v=>`<span>${esc(v)}</span>`).join('')}</div><div class="ac-banner-meta"><b class="ac-appointment-tag">Appointments: ${count}</b></div></div>`;
-            return `<span class="ac-online-avatar">${photo}</span><strong>${esc(d.name)}</strong>
+            if(banner) return `<span class="ac-banner-avatar">${photo}</span><div class="ac-banner-bio"><div class="ac-banner-name"><strong>${esc(d.name)}</strong>${this.onlineDoctorStatus(d)}</div>${d.sr_qualification ? `<div class="ac-banner-qualification">${esc(d.sr_qualification)}</div>` : ''}<div class="ac-banner-diseases">${diseases.map(v=>`<span>${esc(v)}</span>`).join('')}</div><div class="ac-banner-meta"><b class="ac-appointment-tag">Appointments: ${count}</b></div></div>`;
+            return `<span class="ac-online-avatar">${photo}</span><strong>${esc(d.name)}</strong>${this.onlineDoctorStatus(d)}
                 ${d.sr_qualification ? `<span>${esc(d.sr_qualification)}</span>` : ""}
                 ${d.department ? `<span>${esc(d.department)}</span>` : ""}
 
@@ -539,7 +654,7 @@
             if(!$profile.length) $profile=$('<div class="ac-online-profile"></div>').prependTo(this.$root.find('.ac-panel'));
             this.$root.toggleClass('ac-online-grid-mode',!selected);
             const $dates=this.$root.find('.ac-date-controls').detach();
-            $profile.html(selected ? `<button class="ac-btn" data-doctor="">All doctors</button><div class="ac-online-profile-info">${this.onlineDoctorProfile(selected,selected.count,true)}</div>` : '');
+            $profile.html(selected ? `<button class="ac-btn" data-doctor="">${this.ownOnlineAppointments ? "My appointments" : "All doctors"}</button><div class="ac-online-profile-info">${this.onlineDoctorProfile(selected,selected.count,true)}</div>` : '');
             if(selected) {
                 const $controls=$('<div class="ac-banner-controls"></div>').append($dates);
                 $controls.append(`<div class="ac-online-view-switch" role="group" aria-label="Online appointment period"><span>View:</span>${['Day','Week','Month'].map(v=>`<button data-action="online-view" data-period="${v}" aria-pressed="${(this.onlineView || 'Day')===v}" class="${(this.onlineView || 'Day')===v?'selected':''}">${v}</button>`).join('')}</div>`);
@@ -558,11 +673,10 @@
             ].map(([label,count,tone])=>`<div class="ac-online-metric ${tone}"><span>${label}</span><strong>${count}</strong></div>`).join(''));
             $next.find('.ac-queue-list').html(doctors.length ? doctors.map(d=>{
                 const rows=appointments.filter(r=>r.doctor_id===d.id).sort((a,b)=>a.date.localeCompare(b.date)||a.time.localeCompare(b.time));
-                const initials=(d.name||'Doctor').split(/\s+/).filter(Boolean).slice(0,2).map(v=>v[0]).join('');
-                const photo=typeof d.image==='string' && /^(\/(?!\/)|https?:\/\/)/i.test(d.image) ? `<img src="${esc(d.image)}" alt="" loading="lazy">` : esc(initials);
-                return `<article class="ac-online-card ac-schedule-card" style="display:grid;grid-template-rows:1fr auto;height:auto;min-height:476px"><div class="ac-schedule-content">
+                const photo=this.doctorPhoto(d);
+                return `<article class="ac-online-card ac-schedule-card"><div class="ac-schedule-content">
                     <div class="ac-schedule-profile"><span class="ac-online-avatar">${photo}</span><div class="ac-schedule-specialty">${d.sr_qualification?`<b>${esc(d.sr_qualification)}</b>`:''}<span>${esc((d.diseases||[]).join(', ')||d.department||'')}</span></div></div>
-                    <h3>${esc(d.name)}</h3><div class="ac-schedule-stats"><div><small>Awaiting Check-in</small><strong>${awaiting(rows)} patients</strong></div><div><small>Checked In / Active</small><strong>${active(rows)} active</strong></div></div>
+                    <h3>${esc(d.name)} ${this.onlineDoctorStatus(d)}</h3><div class="ac-schedule-stats"><div><small>Awaiting Check-in</small><strong>${awaiting(rows)} patients</strong></div><div><small>Checked In / Active</small><strong>${active(rows)} active</strong></div></div>
                     <h4>Schedule (${rows.length} total)</h4><div class="ac-schedule-preview" tabindex="0" aria-label="Appointment schedule">${rows.map(r=>`<div><time>${esc(moment(r.time, "HH:mm:ss").format("hh:mm A"))}</time><span>${esc(r.patient_name)}</span><small class="ac-badge ${esc(r.status.toLowerCase().replaceAll(' ','-'))}">${esc(r.status)}</small></div>`).join('')||'<p>No appointments for this selection</p>'}</div></div>
                     <div class="ac-schedule-footer"><span class="ac-schedule-date"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="5" width="16" height="16" rx="2"/><path d="M8 3v4m8-4v4M4 10h16m-12 5 2 2 5-5"/></svg>${esc(this.date.format('MMM D, YYYY'))}</span><button class="ac-btn" data-doctor="${esc(d.id)}">View Schedule →</button></div></article>`;
             }).join('') : '<p class="ac-empty">No doctors found.</p>');
@@ -639,6 +753,8 @@
         }
         async open(record, quiet = false) {
             if (!record) return;
+            this.stopWhatsAppProgress();
+
             this.date = moment(record.date);
             this.initialLookup = false;
             this.rememberView();
@@ -658,7 +774,10 @@
             try {
                 const data = await frappe.xcall(`${API}.get_appointment`, {doctype: record.source_doctype, name: record.name});
                 if (serial !== this.detailRequest || !this.selected) return;
-                if (quiet && JSON.stringify(this.selected) === JSON.stringify(data)) return;
+                if (quiet && JSON.stringify(this.selected) === JSON.stringify(data)) {
+                    if(this.section==='online'){this.startWhatsAppProgress(this.selected);}
+                    return;
+                }
                 const detailScroll=quiet?this.$root.find('.ac-detail-scroll').scrollTop():0;
                 const historyOpen=quiet&&this.$root.find('.ac-history').prop('open');
                 this.selected = data; this.renderDetail(data);
@@ -674,24 +793,104 @@
             const meet = !r.is_future && /^https:\/\/meet\.google\.com\//i.test(r.meet_link || "") ? `<a class="ac-btn" target="_blank" rel="noopener noreferrer" href="${esc(r.meet_link)}">Join video consultation</a>` : "";
             const changeDoctorButton = r.online && (r.can_change_doctor || r.is_future) && r.status === "Pending" ? this.button("change-doctor", "Change doctor", "", r.is_future ? 'disabled aria-disabled="true" title="Available on the appointment date"' : "") : "";
             const sourceButton = r.can_open_source ? this.button("source", r.encounter ? "Open Patient Encounter" : "Open booking record", "ac-open-source") : "";
+            const rescheduleButton = r.actions.includes("reschedule") ? this.button("reschedule", "Reschedule") : "";
+            const onlineStatusButton = (action, label) => this.button(action, label, `ac-status-${action}`, r.actions.includes(action) ? "" : 'disabled aria-disabled="true"');
             const statusActions = r.online ? `<div class="ac-status-actions"><span class="ac-action-title">UPDATE STATUS</span>${[
-                ["approve", "Approve"], ["check_in", "Check In"], ["complete", r.status === "Completed" ? "Completed" : "Complete"], ["cancel", "Cancel Apt."]
-            ].filter(([action]) => action !== "approve" || !["Checked In", "Completed", "Cancelled"].includes(r.status)).map(([action, label]) => this.button(action, label, `ac-status-${action}`, r.actions.includes(action) ? "" : 'disabled aria-disabled="true"') + (action === "complete" ? changeDoctorButton : "")).join("")}${sourceButton}</div>` : "";
+                ["approve", "Approve"], ["complete", r.status === "Completed" ? "Completed" : "Complete"]
+            ].filter(([action]) => action !== "approve" || r.status === "Pending").map(([action, label]) => onlineStatusButton(action, label)).join("")}${changeDoctorButton}${rescheduleButton}<div class="ac-record-actions">${sourceButton}${onlineStatusButton("cancel", "Cancel appointment")}</div></div>` : "";
             this.$root.find(".ac-detail-view").html(`<div class="ac-detail-top">${this.button("close", `${icon("es-line-left-chevron")} Appointments`)}<span class="ac-badge ${statusClass(r.status)}">${statusMark(r.status)}${esc(r.status)}</span></div>
                 <div class="ac-patient-heading"><span class="ac-eyebrow">APPOINTMENT DETAILS</span><h2>${esc(r.patient_name)}</h2><p>${esc(moment(r.date).format("dddd, D MMMM"))} &middot; ${esc(moment(r.time,"HH:mm:ss").format("h:mm A"))}</p></div>
                 <div class="ac-detail-scroll"><dl>${field("OPD token",r.opd_visit ? String(r.opd_visit.token_number).padStart(3,"0") : "")}${field("Branch",r.clinic_name)}${field("Doctor",r.doctor_name)}${field("Appointment mode",r.online ? "Online" : "In clinic")}${field("Phone",r.phone)}${field("Email",r.email)}${field("Patient",r.patient)}${field("Booking",r.name)}${field("Assigned agent",r.assigned_agent || "Unassigned")}${field("Encounter",r.encounter)}${field("Notes",r.notes)}${field("Decision reason",r.reason)}${field("Decision by",r.decision_by)}${field("Decision time",stamp(r.decision_at))}${field("Checked in",stamp(r.checked_in_at))}${field("Completed",stamp(r.completed_at))}${field("Completed by",r.completed_by)}</dl>
                 ${history.length ? `<details class="ac-history"><summary>Activity history</summary>${history.map(h => `<div><small>${esc(stamp(h.creation))} | ${esc(h.comment_by)}</small><p>${esc($('<div>').html(h.content).text())}</p></div>`).join("")}</details>` : ""}</div>
-                <div class="ac-detail-actions">${statusActions}${r.actions.includes("reschedule") ? this.button("reschedule", "Reschedule") : ""}${!r.is_future&&!r.online&&!r.opd_visit&&this.canOPD?this.button("branch","Set branch"):""}${!r.online ? changeDoctorButton : ""}${r.actions.filter(a => !r.online && !["claim", "assign", "reschedule", "check_in"].includes(a)).map(a => this.button(a,labels[a],a === "cancel" ? "ac-danger" : "ac-primary")).join("")}${meet}${!r.online ? sourceButton : ""}${!r.actions.length && !["Checked In","Completed","Cancelled"].includes(r.status) ? '<p class="ac-muted">Actions are available to the responsible agent or assigned doctor.</p>' : ""}</div>`);
+                <div class="ac-detail-actions">${statusActions}${!r.online ? rescheduleButton : ""}${!r.is_future&&!r.online&&!r.opd_visit&&this.canSetBranch?this.button("branch","Set branch"):""}${!r.online ? changeDoctorButton : ""}${r.actions.filter(a => !r.online && !["claim", "assign", "reschedule", "check_in"].includes(a)).map(a => this.button(a,labels[a],a === "cancel" ? "ac-danger" : "ac-primary")).join("")}${!r.online ? meet : ""}${!r.online ? sourceButton : ""}${!r.actions.length && !["Checked In","Completed","Cancelled"].includes(r.status) ? '<p class="ac-muted">Actions are available to the responsible agent or assigned doctor.</p>' : ""}</div>`);
             if(this.section==='online') {
                 const $detail=this.$root.find('.ac-detail-view');
                 const doctor=this.doctors.find(d=>d.id===r.doctor_id) || {name:r.doctor_name};
                 $detail.find('.ac-detail-top [data-action="close"]').html('Close &times;').attr('aria-label','Close appointment details');
                 $detail.find('.ac-patient-heading').append(`<small class="ac-booking-reference">${esc(r.name)}</small>`);
-                $detail.find('.ac-detail-scroll').prepend(`<section class="ac-drawer-summary"><small>SCHEDULED TIME</small><strong>${esc(moment(r.date).format('D MMM YYYY'))} &middot; ${esc(moment(r.time,'HH:mm:ss').format('h:mm A'))}</strong><span class="ac-badge ${statusClass(r.status)}">${statusMark(r.status)}${esc(r.status)}</span></section><section class="ac-drawer-doctor"><small>ASSIGNED DOCTOR</small><strong>${esc(doctor.name)}</strong><span>${esc([doctor.sr_qualification,doctor.department].filter(Boolean).join(' · '))}</span></section><section class="ac-drawer-consult"><strong>Online consultation</strong><span>${meet ? 'Video consultation link available' : 'No video link available yet'}</span>${meet}</section><h3 class="ac-detail-section-title">PATIENT &amp; BOOKING INFORMATION</h3>`);
+                $detail.find('.ac-detail-scroll').prepend(`<section class="ac-drawer-summary"><small>SCHEDULED TIME</small><strong>${esc(moment(r.date).format('D MMM YYYY'))} &middot; ${esc(moment(r.time,'HH:mm:ss').format('h:mm A'))}</strong><span class="ac-badge ${statusClass(r.status)}">${statusMark(r.status)}${esc(r.status)}</span></section><section class="ac-drawer-doctor"><small>ASSIGNED DOCTOR</small><strong>${esc(doctor.name)}</strong><span>${esc([doctor.sr_qualification,doctor.department].filter(Boolean).join(' · '))}</span></section><section class="ac-drawer-consult">
+                    <div class="ac-consult-heading"><span class="ac-consult-video"><i class="fa fa-video-camera" aria-hidden="true"></i></span><div><strong>Online consultation</strong><span class="ac-consult-subtitle ${meet?'available':''}">${meet ? 'Video consultation link available' : 'No video link available yet'}</span></div>${meet?this.button('copy-meet',icon('es-line-copy'),'ac-consult-copy','aria-label="Copy consultation link" title="Copy consultation link"'):''}</div>
+                    ${meet?`<div class="ac-consult-controls"><a class="ac-btn ac-consult-join" target="_blank" rel="noopener noreferrer" href="${esc(r.meet_link)}">${icon('es-line-web-link')} Join video consultation</a>${this.button('resend-whatsapp',`${icon('es-line-reload')} Resend`,'ac-consult-resend','disabled')}</div>`:''}
+                </section><h3 class="ac-detail-section-title">PATIENT &amp; BOOKING INFORMATION</h3>`);
+                this.renderWhatsAppProgress(r.whatsapp_notification);
+                this.startWhatsAppProgress(r);
                 if(!this.$root.find('.ac-detail-view :focus').length) $detail.find('[data-action="close"]').trigger('focus');
             }
         }
-        close() {this.$root.removeClass('ac-drawer-open');this.$root.find('.ac-drawer-backdrop').remove();this.$root.find('.ac-detail-view').removeAttr('role aria-modal aria-label tabindex');if(this.drawerReturnFocus?.isConnected)this.drawerReturnFocus.focus();this.drawerReturnFocus=null;this.selected = null; ++this.detailRequest; this.$root.find(".ac-detail-view").prop("hidden",true);this.$root.find(".ac-queue-view").prop("hidden",false);this.renderQueue();}
+        renderWhatsAppProgress(notification) {
+            const $consult=this.$root.find('.ac-drawer-consult');
+            let $progress=$consult.find('.ac-whatsapp-progress');
+            const state=notification?.status;
+            const canResend=!!notification && !['Queued','Sending','Unknown'].includes(state) && this.selected?.actions.includes('complete') && !this.resendingWhatsApp;
+            $consult.find('[data-action="resend-whatsapp"]').prop('disabled',!canResend).attr('aria-disabled',String(!canResend));
+            if(!notification){$progress.remove();return;}
+            if(!$progress.length)$progress=$('<div class="ac-whatsapp-progress" role="status" aria-live="polite" aria-atomic="true"></div>').appendTo($consult);
+            const steps=['Queued','Sending','Sent'];
+            const current=['Delivered','Read'].includes(state)?2:steps.indexOf(state);
+            const descriptions={Queued:'Waiting to send.',Sending:'Sending the consultation link.',Sent:'Accepted by WhatsApp. Waiting for delivery confirmation.',Delivered:'Delivery to the patient confirmed.',Read:'The patient has read the message.',Failed:'The message could not be sent or delivered.',Skipped:'The message was not sent.',Unknown:'Check WhatsApp Hub before resending; the previous delivery is unconfirmed.'};
+            const sentAt=notification.sent_at && moment(notification.sent_at).isValid() ? `Sent at ${moment(notification.sent_at).format('h:mm A')}` : '';
+            $progress.html(`<div class="ac-whatsapp-heading"><strong>${icon('es-line-chat')} WhatsApp: ${esc(state)}</strong>${sentAt?`<time title="${esc(moment(notification.sent_at).format('D MMM YYYY, h:mm A'))}">${esc(sentAt)}</time>`:''}</div><ol class="ac-whatsapp-steps" aria-label="WhatsApp sending progress: ${esc(state)}" title="${esc(descriptions[state]||'')}">${steps.map((step,i)=>`<li class="${i<current?'done':i===current?'current':''}" ${i===current?'aria-current="step"':''}><span class="ac-whatsapp-node">${icon('es-line-check')}</span><span>${esc(step)}</span></li>`).join('')}</ol><small class="ac-whatsapp-error" ${notification.last_error||current<0?'':'hidden'}>${esc(notification.last_error || (current<0?descriptions[state]:'') || '')}</small>`);
+        }
+        async copyConsultationLink() {
+            const link=this.selected?.meet_link;
+            if(!/^https:\/\/meet\.google\.com\//i.test(link||''))return;
+            try {
+                await navigator.clipboard.writeText(link);
+                frappe.show_alert({message:'Consultation link copied',indicator:'green'});
+            } catch(error) {frappe.utils.copy_to_clipboard(link);}
+        }
+        async resendWhatsApp() {
+            const record=this.selected;
+            if(!record || this.resendingWhatsApp || this.mutating)return;
+            this.resendingWhatsApp=true;
+            this.stopWhatsAppProgress();
+            this.renderWhatsAppProgress(record.whatsapp_notification);
+            try {
+                const notification=await frappe.xcall(`${API}.resend_consultation_whatsapp`,{doctype:record.source_doctype,name:record.name,expected_attempts:record.whatsapp_notification?.attempts ?? 0});
+                if(this.selected?.id===record.id){
+                    this.selected.whatsapp_notification=notification;
+                    this.renderWhatsAppProgress(notification);
+                    frappe.show_alert({message:'Consultation link queued for WhatsApp',indicator:'green'});
+                }
+            } catch(error) { /* Frappe displays the server error; no automatic retry. */ } finally {
+                this.resendingWhatsApp=false;
+                if(this.selected?.id===record.id){this.renderWhatsAppProgress(this.selected.whatsapp_notification);this.startWhatsAppProgress(this.selected);}
+            }
+        }
+        stopWhatsAppProgress() {
+            clearTimeout(this.whatsAppTimer);
+            this.whatsAppTimer=null;
+            this.whatsAppEpoch=(this.whatsAppEpoch || 0)+1;
+        }
+        startWhatsAppProgress(record) {
+            this.stopWhatsAppProgress();
+            const epoch=this.whatsAppEpoch;
+            const pending=()=>['Queued','Sending','Sent','Delivered'].includes(this.selected?.whatsapp_notification?.status);
+            const current=()=>epoch===this.whatsAppEpoch && this.selected?.id===record.id && this.section==='online' && activeRoute();
+            const schedule=(retryDelay)=>{
+                if(!current() || !pending())return;
+                const delay=retryDelay ?? (['Queued','Sending'].includes(this.selected.whatsapp_notification.status)?2000:10000);
+                this.whatsAppTimer=setTimeout(poll,delay);
+            };
+            const poll=async()=>{
+                if(!current())return;
+                if(document.hidden || this.mutating){schedule();return;}
+                try {
+                    const status=await frappe.xcall(`${API}.get_whatsapp_status`,{doctype:record.source_doctype,name:record.name});
+                    if(!current())return;
+                    this.selected.whatsapp_notification=status;
+                    this.renderWhatsAppProgress(status);
+                    schedule();
+                } catch(error) {
+                    if(!current())return;
+                    const denied=[401,403].includes(error?.status);
+                    this.$root.find('.ac-whatsapp-error').prop('hidden',false).text(denied?'Unable to refresh WhatsApp status. Reopen the appointment to check your access.':'Status update delayed. Retrying automatically...');
+                    if(!denied)schedule(5000);
+                }
+            };
+            schedule();
+        }
+        close() {this.stopWhatsAppProgress();this.$root.removeClass('ac-drawer-open');this.$root.find('.ac-drawer-backdrop').remove();this.$root.find('.ac-detail-view').removeAttr('role aria-modal aria-label tabindex');if(this.drawerReturnFocus?.isConnected)this.drawerReturnFocus.focus();this.drawerReturnFocus=null;this.selected = null; ++this.detailRequest; this.$root.find(".ac-detail-view").prop("hidden",true);this.$root.find(".ac-queue-view").prop("hidden",false);this.renderQueue();}
         action(action, button) {
             if (action === "display") {
                 const clinic = this.opd?.clinic || this.branchFilter || new URLSearchParams(location.search).get("clinic");
@@ -750,6 +949,8 @@
                 return window.open(`/app/${frappe.router.slug(doctype)}/${encodeURIComponent(name)}`, "_blank", "noopener,noreferrer");
             }
             if (!this.selected || this.mutating || button?.prop("disabled")) return;
+            if (action === 'copy-meet') return this.copyConsultationLink();
+            if (action === 'resend-whatsapp') return this.resendWhatsApp();
             if (action === "reschedule") return frappe.prompt([
                 {fieldname:"reschedule_date",label:"Reschedule date",fieldtype:"Date",reqd:1,default:this.selected.date,
                     description:"The appointment time stays unchanged."}
@@ -760,6 +961,9 @@
         }
         async update(action, values = {}) {
             this.mutating = true;this.$root.find(".ac-detail-actions button").prop("disabled",true);
+            if(action === 'approve' && this.selected?.online && !this.selected.meet_link){
+                this.$root.find('.ac-consult-subtitle').text('Creating Google Meet link...');
+            }
             try {
                 const r = this.selected;
                 const result = await frappe.xcall(`${API}.update_appointment`,{doctype:r.source_doctype,name:r.name,action,expected_status:r.status,...values});
@@ -769,6 +973,10 @@
             } catch (error) { /* Frappe presents the server validation message. */ } finally {this.mutating = false;if (this.selected) this.renderDetail(this.selected);this.fetch(true);}
         }
         switchSection(section) {
+            if(section==='online'&&!this.canOnline)section=this.canOPD?'opd':'doctors';
+            if(section !== "online") {this.stopWhatsAppProgress();}
+            if (section === 'opd' && !this.canOPD) return;
+            if (this.onlineOnly && !["online", "doctors"].includes(section) && !(section === 'opd' && this.canOPD)) return;
             if (this.opdOnly && section !== "opd") return;
             if (this.section === 'opd' && this.opd.dirty && section !== 'opd') {
                 frappe.confirm('Discard unsaved OPD setup changes?', () => {this.opd.dirty = false; this.switchSection(section);});
@@ -784,7 +992,9 @@
                 this.range={start:view.start.clone(),end:view.end.clone()};
             }
             if(section !== 'online') this.$root.find('.ac-toolbar-title').after(this.$root.find('.ac-date-controls').detach());
+            if (this.section !== section) this.$root.find('.ac-main').scrollTop(0);
             this.section = section;
+            this.syncChannelControls();
             this.$root.toggleClass('ac-online-mode',section === 'online');
             this.$root.find('.ac-main > .ac-topbar h1').text(section === 'online' ? 'Online Appointments' : 'Appointment Calendar');
             if (section !== "opd" && frappe.get_route()[1] === "room") frappe.set_route("doctor-clinical");
@@ -859,7 +1069,7 @@
             if(action==='disease-delete') return frappe.confirm(`Delete ${esc(name)}?`,()=>save('delete',name));
         }
         async showSettings() {
-            this.$settings.html('<header class="ac-topbar"><div><h1>Settings</h1><span class="ac-subtitle">Diseases, branches and token WhatsApp</span></div></header><div class="ac-settings-content"><p role="status">Loading settings...</p></div>');
+            this.$settings.html('<header class="ac-topbar"><div><h1>Settings</h1><span class="ac-subtitle">Online consultations, diseases, branches and WhatsApp</span></div></header><div class="ac-settings-content"><p role="status">Loading settings...</p></div>');
             try {
                 const boot=await frappe.xcall('mobile_app.api.opd_queue.bootstrap');
                 this.diseaseCatalogue=await frappe.xcall('mobile_app.disease_settings.get_settings');
@@ -868,6 +1078,7 @@
                 const selected=boot.clinics.some(c=>c.name===this.opd.clinic)?this.opd.clinic:boot.clinics[0]?.name;
                 const button=(action,label)=>`<button class="ac-btn" data-setting="${action}">${label}</button>`;
                 this.$settings.find('.ac-settings-content').html(`
+                    ${(frappe.session.user==='Administrator'||(frappe.user_roles||[]).includes('System Manager'))?`<section class="dd-about"><h3>Online consultations</h3><p>Configure this site's Google account, meeting access and patient WhatsApp template.</p>${button('online-consultation','Configure online consultations')}</section>`:''}
                     <section class="dd-about"><h3>Disease list</h3><p>Create the diseases available for selection in each doctor's profile.</p>
                     ${this.diseaseCatalogue.can_manage?'<label for="mobile-disease-name">Disease name</label><input id="mobile-disease-name" class="form-control" maxlength="140" placeholder="Enter a disease name">'+button('disease-add','Add disease'):''}
                     <div role="list">${this.diseaseCatalogue.names.map((name,index)=>`<div role="listitem" style="display:flex;align-items:center;gap:12px;margin-top:12px"><span style="flex:1">${esc(name)}</span>${this.diseaseCatalogue.can_manage?`<button class="ac-btn" data-setting="disease-rename" data-index="${index}">Rename</button><button class="ac-btn" data-setting="disease-delete" data-index="${index}">Delete</button>`:''}</div>`).join('')||'<p>No diseases yet. Add the first disease above.</p>'}</div></section>
@@ -878,7 +1089,9 @@
             }
         }
         show() {
+            this.refreshOnlineAccess();
             const route=frappe.get_route();
+            if(route[1]==='settings' && (frappe.session.user==='Administrator'||(frappe.user_roles||[]).includes('System Manager')) && this.section!=='settings') this.switchSection('settings');
             if(route[1]==='room' && route[2]){
                 this.opd.selectedRoom=route[2];this.opd.section='room';
                 if(this.section!=='opd')this.switchSection('opd');
@@ -899,6 +1112,8 @@
             }, 50);
         }
         hide() {
+            this.stopWhatsAppProgress();
+
             this.opd?.hide();
             clearTimeout(this.showTimer);
             clearTimeout(this.queueRenderTimer);
