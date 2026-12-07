@@ -693,6 +693,8 @@ def _reschedule(doc, date, expected_date):
         from mobile_app.api.practitioners import _ONLINE_DOCTOR_CHANGE
         doc.flags._online_doctor_change = _ONLINE_DOCTOR_CHANGE
     doc.save(ignore_permissions=True)
+    from mobile_app.online_meet import reschedule_meeting
+    reschedule_meeting(doc)
     return str(old_date)
 
 

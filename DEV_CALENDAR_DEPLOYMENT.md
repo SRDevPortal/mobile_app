@@ -2,6 +2,33 @@
 
 Current recovery procedure: see [DEV_CALENDAR_RECOVERY.md](DEV_CALENDAR_RECOVERY.md).
 
+## Online consultation integration (December 2026)
+
+Deploy **mobile_app only** for the consultation connection fix. Google token refresh,
+Meet creation/direct entry, retries and rescheduling now use `mobile_app.google_meet`.
+They no longer import the Google integration or encounter-sync helpers from
+`clinic_appointments`. A linked Clinic Appointment is updated only when that
+optional DocType exists and its encounter reference matches. Existing Healthcare
+and WhatsApp provider integrations remain in use.
+
+After deploying the updated mobile_app code, run from the server's bench directory
+(substitute its actual site name if different):
+
+```sh
+bench --site dev-sr.butest.tech migrate
+bench --site dev-sr.butest.tech clear-cache
+bench restart
+```
+
+Migration supplies meeting storage fields without copying any account or credentials.
+Each site must configure its own Online Consultation Settings. Existing saved settings
+and authorization are retained. Use **Check saved connection**, then enable WhatsApp
+sending only after that check succeeds. A settings check does not create a meeting or
+send a patient message. The earlier two-file clinic_appointments deployment bundle is
+superseded by this mobile_app update; it is not required for this workflow.
+
+The deployment/diagnostic notes below concern the earlier calendar timeout issue.
+
 Earlier follow-up: see [CALENDAR_LAZY_LOADING.md](CALENDAR_LAZY_LOADING.md) for progressive loading, change checks and the required date-index deployment step. The earlier investigation below remains historical evidence, not confirmation that dev is healthy.
 
 ## Confirmed findings

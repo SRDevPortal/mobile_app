@@ -1,4 +1,5 @@
 import unittest
+import builtins
 from unittest.mock import Mock, patch
 from urllib.parse import parse_qs, urlsplit
 
@@ -6,7 +7,7 @@ import frappe
 from mobile_app import consultation_settings as api
 from mobile_app import google_consultation_oauth as oauth
 from mobile_app import consultation_notifications as notifications
-from clinic_appointments.integrations import google_calendar as google
+from mobile_app import google_meet as google
 
 
 class TestConsultationSettings(unittest.TestCase):
@@ -120,6 +121,25 @@ class TestConsultationSettings(unittest.TestCase):
                 self.assertEqual(google._get_access_token(),'test')
                 self.assertEqual(post.call_args.kwargs['data']['client_id'],'test-client')
                 self.assertEqual(post.call_args.kwargs['data']['refresh_token'],'test-refresh')
+
+    def test_connection_check_without_clinic_app(self):
+        original_import = builtins.__import__
+        def without_clinic(name, *args, **kwargs):
+            if name.startswith('clinic_appointments'):
+                raise ModuleNotFoundError(name)
+            return original_import(name, *args, **kwargs)
+        with patch('builtins.__import__', side_effect=without_clinic), \
+             patch.object(google.requests, 'post', return_value=Mock(ok=True, json=lambda: {'access_token': 'test'})), \
+             patch.object(google.requests, 'get', return_value=Mock(ok=True, json=lambda: {'id': 'clinic@example.com'})):
+            self.assertEqual(api.check_connection(), {'connected': True, 'account': 'clinic@example.com'})
+
+    def test_missing_settings_never_uses_legacy_credentials(self):
+        with patch.object(api, 'current', return_value=None), \
+             patch.dict(frappe.conf, google_calendar_client_id='legacy'), \
+             patch.object(google.requests, 'post') as post:
+            with self.assertRaises(google.GoogleCalendarConfigError):
+                google._get_access_token()
+            post.assert_not_called()
 
     def test_oauth_uses_site_account_and_callback(self):
         with patch.object(frappe.cache,'set_value') as cache:

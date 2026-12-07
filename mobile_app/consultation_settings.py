@@ -85,7 +85,7 @@ def connect():
 @frappe.whitelist(methods=['POST'])
 def check_connection():
     _admin()
-    from clinic_appointments.integrations.google_calendar import (
+    from mobile_app.google_meet import (
         _get_access_token, GoogleCalendarAPIError, GoogleCalendarConfigError,
     )
     import requests
@@ -128,9 +128,27 @@ def disconnect(expected_revision):
 
 def migrate():
     """Initialize this site without importing account details or credentials."""
+    setup_meeting_fields()
     doc = frappe.get_doc(DT)
     if doc.configured:
         return
     # Installation never imports Google Settings, calendar connections or site_config.
     # Account details must be entered explicitly in this site's settings screen.
     doc.save(ignore_permissions=True)
+
+
+def setup_meeting_fields():
+    """Supply encounter storage without requiring the Clinic App's setup code."""
+    if not frappe.db.exists('DocType', 'Patient Encounter'):
+        return
+    meta = frappe.get_meta('Patient Encounter')
+    fields = [
+        {'fieldname': 'google_meet_link', 'label': 'Google Meet Link', 'fieldtype': 'Data',
+         'options': 'URL', 'read_only': 1, 'no_copy': 1, 'allow_on_submit': 1},
+        {'fieldname': 'google_calendar_event_id', 'label': 'Google Calendar Event ID',
+         'fieldtype': 'Data', 'read_only': 1, 'no_copy': 1, 'allow_on_submit': 1},
+    ]
+    missing = [field for field in fields if not meta.has_field(field['fieldname'])]
+    if missing:
+        from frappe.custom.doctype.custom_field.custom_field import create_custom_fields
+        create_custom_fields({'Patient Encounter': missing})

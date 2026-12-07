@@ -1,9 +1,10 @@
 import unittest
+import builtins
 from unittest.mock import Mock, patch
 
 import frappe
 import requests
-from clinic_appointments.integrations import google_calendar as google
+from mobile_app import google_meet as google
 from mobile_app import online_meet
 from mobile_app.api import appointment_calendar as api
 from mobile_app.tests import test_appointment_calendar as fixtures
@@ -35,6 +36,7 @@ class TestOnlineMeetApproval(unittest.TestCase):
         self.assertEqual(result['status'],'Approved')
         self.assertEqual(result['meet_link'],LINK)
         self.assertEqual(frappe.db.get_value('Mobile App Appointment',self.name,'google_meet_link'),LINK)
+        self.assertEqual(frappe.db.get_value('Mobile App Appointment',self.name,'google_calendar_event_id'),'test-event')
         self.provider.assert_called_once()
         with self.assertRaises(frappe.TimestampMismatchError): self.approve()
         self.provider.assert_called_once()
@@ -118,15 +120,60 @@ class TestOnlineMeetApproval(unittest.TestCase):
             'sr_encounter_type':'Appointment','sr_encounter_place':'Online',
             'patient_name':'Meet Test','pe_appointment_date':frappe.utils.today(),
             'pe_appointment_time':'12:00:00','docstatus':0}).db_insert()
-        result=api.update_appointment('Patient Encounter',name,'approve','Pending')
+        original_import = builtins.__import__
+        def without_clinic(module, *args, **kwargs):
+            if module.startswith('clinic_appointments'):
+                raise ModuleNotFoundError(module)
+            return original_import(module, *args, **kwargs)
+        with patch('builtins.__import__', side_effect=without_clinic):
+            result=api.update_appointment('Patient Encounter',name,'approve','Pending')
         self.assertEqual(result['meet_link'],LINK)
         self.assertEqual(result['status'],'Approved')
         self.assertEqual(frappe.db.get_value('Patient Encounter',name,'google_calendar_event_id'),'test-event')
 
+    def test_reschedule_updates_existing_meeting(self):
+        self.approve()
+        doc=frappe.get_doc('Mobile App Appointment',self.name)
+        doc.appointment_date='2099-02-01'
+        with patch.object(online_meet, 'update_meet_event') as update:
+            online_meet.reschedule_meeting(doc)
+        event, event_id=update.call_args.args
+        self.assertEqual(event_id,'test-event')
+        self.assertEqual(event.pe_appointment_date,'2099-02-01')
+        self.assertEqual(event.google_meet_link,LINK)
+
+    def test_pending_reschedule_does_not_create_meeting(self):
+        with patch.object(online_meet, 'update_meet_event') as update:
+            online_meet.reschedule_meeting(frappe.get_doc('Mobile App Appointment',self.name))
+        update.assert_not_called()
+        self.provider.assert_not_called()
+
+    def test_reschedule_google_failure_is_not_reported_as_success(self):
+        self.approve()
+        with patch.object(online_meet, 'update_meet_event', side_effect=requests.Timeout()):
+            with self.assertRaisesRegex(frappe.ValidationError, 'could not be rescheduled'):
+                online_meet.reschedule_meeting(frappe.get_doc('Mobile App Appointment',self.name))
+
+    def test_optional_clinic_link_sync_checks_reciprocal_encounter(self):
+        doc=frappe._dict(name='encounter-a', encounter_reference='clinic-a',google_meet_link=LINK)
+        with patch.object(frappe.db, 'exists', return_value=True), \
+             patch.object(frappe.db, 'get_value', return_value='encounter-b'), \
+             patch.object(frappe.db, 'set_value') as write:
+            with self.assertRaises(frappe.ValidationError):
+                online_meet._sync_linked_appointment(doc)
+            write.assert_not_called()
+
+    def test_optional_clinic_link_sync_without_clinic_doctype(self):
+        doc=frappe._dict(name='encounter-a', encounter_reference='clinic-a',google_meet_link=LINK)
+        with patch.object(frappe.db, 'exists', return_value=False), \
+             patch.object(frappe.db, 'set_value') as write:
+            online_meet._sync_linked_appointment(doc)
+            write.assert_not_called()
+
 
 class TestGoogleMeetingRequests(unittest.TestCase):
     def setUp(self):
-        patch.object(google,'_consultation_settings',return_value=None).start()
+        patch.object(google,'_consultation_settings',return_value=frappe._dict(google_account='clinic@example.com', access_type='OPEN', duration_minutes=30)).start()
         patch('mobile_app.google_consultation_oauth.current',return_value=None).start()
         self.event=frappe._dict(doctype='Patient Encounter',name='MEET-TEST',patient_name='Test',
             pe_appointment_date='2026-12-04',pe_appointment_time='12:30:00')
@@ -179,14 +226,6 @@ class TestGoogleMeetingRequests(unittest.TestCase):
         self.update.return_value=self.response(200,{'hangoutLink':LINK})
         google.update_meet_event(self.event,'existing')
         self.assertNotIn('conferenceData',self.update.call_args.kwargs['json'])
-
-    def test_pending_encounter_save_does_not_generate_meeting(self):
-        from clinic_appointments.api import encounter_sync
-        self.event.sr_encounter_type='Appointment'
-        self.event.sr_encounter_place='Online'
-        with patch.object(encounter_sync,'sync_meet_event') as sync:
-            encounter_sync._sync_google_meet_link(self.event)
-            sync.assert_not_called()
 
     def test_enables_and_verifies_open_access(self):
         self.get.return_value=self.response(200,{'name':'spaces/real-id','config':{'accessType':'TRUSTED'}})

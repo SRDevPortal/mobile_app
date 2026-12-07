@@ -31,6 +31,7 @@
         "consultation_type",
         "is_online",
         "google_meet_link",
+        "google_calendar_event_id",
         "contact_section",
         "mobile_number",
         "email",
@@ -42,6 +43,13 @@
         "payload_json"
     ],
     "fields": [
+        {
+            "fieldname": "google_calendar_event_id",
+            "fieldtype": "Data",
+            "label": "Google Calendar Event ID",
+            "read_only": 1,
+            "no_copy": 1
+        },
         {
             "fieldname": "appointment_external_id",
             "fieldtype": "Data",

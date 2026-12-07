@@ -3,14 +3,36 @@ from urllib.parse import urlparse
 
 import frappe
 import requests
-from clinic_appointments.integrations.google_calendar import (
+from mobile_app.google_meet import (
     GoogleCalendarAPIError, GoogleCalendarConfigError, ensure_meet_event, configure_meeting_access,
+    update_meet_event,
 )
 
 
 def _valid_link(value):
     url = urlparse(value or '')
     return url.scheme == 'https' and url.netloc == 'meet.google.com' and len(url.path.strip('/')) > 0
+
+
+def reschedule_meeting(doc):
+    """Move an approved meeting without creating a new link or sending invitations."""
+    from mobile_app.api import appointment_calendar as calendar
+    if not calendar._is_online(doc) or not _valid_link(doc.get('google_meet_link')):
+        return
+    event_id = doc.get('google_calendar_event_id')
+    if not event_id:
+        # Older Mobile App bookings used this deterministic ID before storing it.
+        if doc.doctype != 'Mobile App Appointment':
+            frappe.throw('This meeting has no saved Google event ID. Reconnect its event before rescheduling.')
+        from mobile_app.google_meet import _event_id
+        event_id = _event_id(doc)
+    event = frappe._dict(doc.as_dict())
+    event.pe_appointment_date = doc.get('pe_appointment_date') or doc.get('appointment_date') or doc.get('encounter_date')
+    event.pe_appointment_time = doc.get('pe_appointment_time') or doc.get('appointment_time') or doc.get('encounter_time')
+    try:
+        update_meet_event(event, event_id)
+    except (GoogleCalendarConfigError, GoogleCalendarAPIError, requests.RequestException):
+        frappe.throw('Google Meet could not be rescheduled. Check the Google connection and try again.')
 
 
 def ensure_approval_meeting(doc, context):
@@ -53,5 +75,18 @@ def ensure_approval_meeting(doc, context):
         frappe.db.set_value(doc.doctype,doc.name,{'google_meet_link':link,'consultation_type':link},update_modified=False)
         doc.update({'google_meet_link':link,'consultation_type':link})
     if target.doctype == 'Patient Encounter':
-        from clinic_appointments.api.encounter_sync import _sync_google_fields_back_to_appointment
-        _sync_google_fields_back_to_appointment(target)
+        _sync_linked_appointment(target)
+
+
+def _sync_linked_appointment(encounter):
+    """Mirror links only when the optional scheduling record exists and matches."""
+    name = encounter.get('encounter_reference')
+    if not name or not frappe.db.exists('DocType', 'Clinic Appointment'):
+        return
+    if frappe.db.get_value('Clinic Appointment', name, 'encounter_reference') != encounter.name:
+        frappe.throw('The linked Clinic Appointment belongs to another encounter.')
+    meta = frappe.get_meta('Clinic Appointment')
+    updates = {field: encounter.get(field) for field in ('google_meet_link', 'google_calendar_event_id')
+               if meta.has_field(field) and encounter.get(field)}
+    if updates:
+        frappe.db.set_value('Clinic Appointment', name, updates, update_modified=False)
