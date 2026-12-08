@@ -782,8 +782,6 @@ body.ma-calendar-active .main-section {padding-bottom:0!important}
 .ac-settings-content [role="listitem"] {flex-wrap:wrap}
 .ac-settings-content [role="listitem"] > span {min-width:100px;overflow-wrap:anywhere}
 .ac-settings-content [role="listitem"] .ac-btn {margin:0}
-body.ma-calendar-active .raven-chat:has([data-open-state="false"]) {width:150px;left:auto;right:12px;bottom:36px}
-body.ma-calendar-active .raven-chat {max-width:calc(100vw - 72px)}
 body.ma-calendar-active .modal-dialog {margin-top:16px;margin-bottom:16px}
 body.ma-calendar-active .modal-content {display:flex;flex-direction:column;max-height:calc(100dvh - 32px)}
 body.ma-calendar-active .modal-header,body.ma-calendar-active .modal-footer {flex-shrink:0}

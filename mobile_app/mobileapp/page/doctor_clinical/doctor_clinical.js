@@ -1175,7 +1175,7 @@
             return;
         }
         $target.empty();
-        frappe.require(["/assets/frappe/js/lib/fullcalendar/fullcalendar.min.css","/assets/frappe/js/lib/fullcalendar/fullcalendar.min.js","/assets/mobile_app/css/doctor_clinical.css","/assets/mobile_app/js/doctor_directory.js","/assets/mobile_app/css/opd_queue.css","/assets/mobile_app/js/opd_queue.js"],()=>{
+        frappe.require(["/assets/frappe/js/lib/fullcalendar/fullcalendar.min.css","/assets/frappe/js/lib/fullcalendar/fullcalendar.min.js","/assets/mobile_app/css/doctor_clinical_layout.css","/assets/mobile_app/js/doctor_directory.js","/assets/mobile_app/css/opd_queue.css","/assets/mobile_app/js/opd_queue.js"],()=>{
             wrapper.appointment_calendar = new AppointmentCalendar(wrapper, access);
             if(activeRoute()) wrapper.appointment_calendar.show();
         });

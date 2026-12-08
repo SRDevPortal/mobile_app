@@ -88,7 +88,7 @@ test('online appointment opens a styled right drawer with permitted actions and 
  try {
   const page=await browser.newPage({viewport:{width:1440,height:900},reducedMotion:'reduce'});
   await page.setContent('<main class="ac-online-mode"><section class="ac-panel"><div class="ac-queue-view"><button id="booking">Open booking</button></div><div class="ac-detail-view" hidden></div></section></main>');
-  await page.addStyleTag({path:path.join(__dirname,'../public/css/doctor_clinical.css')});
+  await page.addStyleTag({path:path.join(__dirname,'../public/css/doctor_clinical_layout.css')});
   await page.addStyleTag({content:'[hidden]{display:none!important}'});
   await page.addScriptTag({path:path.resolve(__dirname,'../../../frappe/node_modules/jquery/dist/jquery.min.js')});
   await page.addScriptTag({path:path.resolve(__dirname,'../../../frappe/node_modules/moment/min/moment.min.js')});

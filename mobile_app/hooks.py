@@ -51,7 +51,7 @@ boot_session = "mobile_app.realtime.boot_session"
 # include js, css files in header of desk.html
 app_include_css = [
 	"/assets/mobile_app/css/mobile_app_clinical.css?v=20260525_dashboard_blank_fix",
-	"/assets/mobile_app/css/doctor_clinical.css",
+	"/assets/mobile_app/css/doctor_clinical_layout.css",
 ]
 app_include_js = [
 	"/assets/mobile_app/js/doctor_clinical_guard.js",

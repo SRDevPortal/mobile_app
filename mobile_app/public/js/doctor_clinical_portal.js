@@ -1,7 +1,7 @@
 frappe.provide("mobile_app.doctor_clinical");
 
 const API = "mobile_app.mobileapp.page.doctor_clinical.doctor_clinical";
-const CSS_PATH = "/assets/mobile_app/css/doctor_clinical.css";
+const CSS_PATH = "/assets/mobile_app/css/doctor_clinical_layout.css";
 
 function format_apt_time(val) {
 	if (!val) return "";
