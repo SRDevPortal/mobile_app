@@ -45,6 +45,8 @@ def ensure_approval_meeting(doc, context):
         if not calendar._is_online(target) or not calendar._can_read(target, calendar._workflow(target.doctype,target.name), context):
             frappe.throw('You cannot create a meeting for the linked encounter.', frappe.PermissionError)
     link = target.get('google_meet_link') or doc.get('google_meet_link')
+    from mobile_app import doctor_google_account
+    account = doctor_google_account.require_approval(target)
     event_id = target.get('google_calendar_event_id')
     if not _valid_link(link):
         event = frappe._dict(target.as_dict())
@@ -52,7 +54,8 @@ def ensure_approval_meeting(doc, context):
         event.pe_appointment_time = target.get('pe_appointment_time') or target.get('appointment_time') or target.get('encounter_time')
         event.pe_practitioner = target.get('pe_practitioner') or target.get('practitioner') or target.get('practitioner_id')
         try:
-            result = ensure_meet_event(event)
+            result = (ensure_meet_event(event, managed_recording=True)
+                      if account else ensure_meet_event(event))
         except GoogleCalendarConfigError:
             frappe.throw('Google Calendar is not connected. Ask an administrator to connect the consultation calendar, then approve again. The appointment is still pending.')
         except (GoogleCalendarAPIError, requests.RequestException):
@@ -64,6 +67,12 @@ def ensure_approval_meeting(doc, context):
         configure_meeting_access(link)
     except (GoogleCalendarConfigError, GoogleCalendarAPIError, requests.RequestException):
         frappe.throw('Google Meet direct entry could not be enabled. Ask an administrator to authorize Google Meet settings access. The appointment is still pending.')
+    from mobile_app.meeting_recordings import prepare_recording
+    prepare_recording(target, link)
+    try:
+        doctor_google_account.configure_appointment(target, link, account)
+    except (GoogleCalendarConfigError, GoogleCalendarAPIError, requests.RequestException):
+        frappe.throw('Google could not confirm this doctor’s co-host setup. Approval remains pending and no patient message was queued. Retry after checking the doctor’s Google setup.')
     updates = {'google_meet_link': link}
     if event_id and target.meta.has_field('google_calendar_event_id'):
         updates['google_calendar_event_id'] = event_id

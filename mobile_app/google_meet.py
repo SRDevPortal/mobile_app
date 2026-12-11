@@ -169,7 +169,56 @@ def _event_id(encounter):
     return encounter.get('google_calendar_event_id') or hashlib.sha256(identity.encode()).hexdigest()
 
 
-def ensure_meet_event(encounter) -> dict:
+def _attach_recording_space(payload, url, token, calendar_id, event_id):
+    """Attach an API-created Meet space; Calendar-created rooms lose API co-hosts.
+
+    Keep the Calendar reservation and pending room across approval retries. Never
+    replace an existing conference, which may already have been sent to a patient.
+    """
+    from mobile_app import meeting_recordings as recordings
+    identity = f'{frappe.local.site}:{calendar_id}:{event_id}'
+    key = 'consultation_pending_space:' + hashlib.sha256(identity.encode()).hexdigest()
+    with frappe.cache.lock(key + ':lock', timeout=120, blocking_timeout=5):
+        # Another approval, or a timed-out PATCH, may already have attached it.
+        payload = recordings._request('GET', url, token)
+        if payload.get('status') == 'cancelled':
+            raise GoogleCalendarAPIError('The Google Calendar event was cancelled.')
+        if _extract_meet_link(payload):
+            frappe.cache.delete_value(key)
+            return payload
+        if payload.get('conferenceData'):
+            raise GoogleCalendarAPIError('Google is preparing an existing conference. Retry approval shortly.')
+        space = frappe.cache.get_value(key)
+        if not space:
+            access = _get_conf_value('google_meet_access_type', default='OPEN')
+            space = recordings._request('POST', recordings.MEET + 'spaces', token,
+                json={'config': {'accessType': access}})
+            # Space creation has no idempotency key. Retain a known response if
+            # Calendar attachment fails; an unknown timed-out creation is unshared.
+            frappe.cache.set_value(key, space, expires_in_sec=86400)
+        link = space.get('meetingUri', '')
+        parsed = urlparse(link)
+        import re
+        if (parsed.scheme != 'https' or parsed.netloc != 'meet.google.com'
+                or not re.fullmatch(r'/[a-z]+-[a-z]+-[a-z]+', parsed.path)
+                or not re.fullmatch(r'spaces/[A-Za-z0-9_-]+', space.get('name', ''))):
+            raise GoogleCalendarAPIError('Google returned an invalid meeting space.')
+        private = dict((payload.get('extendedProperties') or {}).get('private') or {})
+        private['mobile_app_meet_provisioner'] = 'meet-api-v1'
+        payload = recordings._request('PATCH', url, token,
+            params={'conferenceDataVersion': 1, 'sendUpdates': 'none'},
+            json={'conferenceData': {
+                'conferenceId': parsed.path.strip('/'),
+                'conferenceSolution': {'key': {'type': 'hangoutsMeet'}},
+                'entryPoints': [{'entryPointType': 'video', 'uri': link}]},
+                'extendedProperties': {'private': private}})
+        if _extract_meet_link(payload) != link:
+            raise GoogleCalendarAPIError('Google has not confirmed the Calendar meeting link. Retry approval.')
+        frappe.cache.delete_value(key)
+        return payload
+
+
+def ensure_meet_event(encounter, *, managed_recording=False) -> dict:
     """Create once on approval, recovering an event if a prior request timed out."""
     token = _get_access_token()
     calendar_id = _get_conf_value('google_calendar_id', default='primary')
@@ -180,7 +229,12 @@ def ensure_meet_event(encounter) -> dict:
     if response.status_code == 404:
         payload = _build_event_payload(encounter)
         payload['id'] = event_id
-        payload['conferenceData']['createRequest']['requestId'] = event_id
+        if managed_recording:
+            # Reserve the event first, then attach a Meet API room. Live tests
+            # confirmed external co-host recording only with this creation path.
+            payload.pop('conferenceData', None)
+        else:
+            payload['conferenceData']['createRequest']['requestId'] = event_id
         response = requests.post(_calendar_url(calendar_id), headers=headers,
             params={'conferenceDataVersion': 1, 'sendUpdates': 'none'}, json=payload, timeout=15)
         if response.status_code == 409:
@@ -190,6 +244,8 @@ def ensure_meet_event(encounter) -> dict:
     payload = response.json()
     if payload.get('status') == 'cancelled':
         raise GoogleCalendarAPIError('The Google Calendar event was cancelled.')
+    if managed_recording and not _extract_meet_link(payload) and not payload.get('conferenceData'):
+        payload = _attach_recording_space(payload, url, token, calendar_id, event_id)
     if not _extract_meet_link(payload) and not payload.get('conferenceData'):
         response = requests.patch(url, headers=headers,
             params={'conferenceDataVersion': 1, 'sendUpdates': 'none'},

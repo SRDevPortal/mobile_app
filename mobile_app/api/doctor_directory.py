@@ -52,6 +52,7 @@ def _save_directory_values(doc, values, expected):
 
 
 def _details(doc):
+    from mobile_app.doctor_google_account import status as google_status
     settings = _directory_values(doc)
     diseases = list(dict.fromkeys(unescape(row.disease).strip()
         for row in doc.get("sr_diseases") or [] if row.get("disease") and unescape(row.disease).strip()))
@@ -59,6 +60,7 @@ def _details(doc):
     if doctor_profile_scope() and image.startswith("/private/files/"):
         image = "/api/method/mobile_app.api.appointment_calendar.get_doctor_image?practitioner=" + quote(doc.name, safe="")
     return {"id": doc.name, "name": doc.practitioner_name or doc.name,
+            "google_setup": google_status(doc.name),
             "image": image,
             "metrics_modified": str(settings.get("modified") or ""),
             "diseases": diseases, "about_doctor": doc.get("custom_about_doctor") or "",

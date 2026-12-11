@@ -37,6 +37,8 @@ class OnlineConsultationSettings(Document):
                 frappe.throw('Enable and connect Google Meet before enabling consultation WhatsApp.')
             if not self.whatsapp_channel or not self.whatsapp_template or not self.whatsapp_language:
                 frappe.throw('Select the WhatsApp account, approved template and language.')
+        from mobile_app.meeting_recordings import validate_settings
+        validate_settings(self)
         self.configured = 1
 
     def clear_authorization(self):

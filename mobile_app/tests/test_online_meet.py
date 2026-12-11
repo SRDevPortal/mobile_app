@@ -1,5 +1,6 @@
 import unittest
 import builtins
+from contextlib import nullcontext
 from unittest.mock import Mock, patch
 
 import frappe
@@ -17,6 +18,8 @@ class TestOnlineMeetApproval(unittest.TestCase):
 
     def setUp(self):
         fixtures.TestAppointmentCalendar.setUp(self)
+        frappe.local.appointment_calendar_doctors = {}
+        frappe.local.appointment_calendar_identity_roster = None
         self.roles[self.doctor] = [api.ONLINE_DOCTOR_ROLE]
         frappe.get_doc({'doctype':'Healthcare Practitioner','name':self.doctor,'first_name':'Test Doctor',
             'practitioner_name':'Test Doctor','status':'Active','user_id':self.doctor,
@@ -210,6 +213,72 @@ class TestGoogleMeetingRequests(unittest.TestCase):
         self.post.return_value=self.response(200,pending)
         self.assertEqual(google.ensure_meet_event(self.event)['meet_link'],LINK)
         self.assertEqual(self.get.call_count,2)
+
+    def test_recording_event_reserves_calendar_without_calendar_created_meet(self):
+        self.get.return_value = self.response(404)
+        self.post.return_value = self.response(200, {'id': 'reserved'})
+        with patch.object(google, '_attach_recording_space', return_value={'hangoutLink': LINK}) as attach:
+            self.assertEqual(google.ensure_meet_event(self.event, managed_recording=True)['meet_link'], LINK)
+        self.assertNotIn('conferenceData', self.post.call_args.kwargs['json'])
+        self.assertEqual(self.post.call_args.kwargs['params']['sendUpdates'], 'none')
+        attach.assert_called_once()
+
+    def test_recording_mode_never_replaces_existing_shared_link(self):
+        self.get.return_value = self.response(200, {'hangoutLink': LINK})
+        with patch.object(google, '_attach_recording_space') as attach:
+            self.assertEqual(google.ensure_meet_event(self.event, managed_recording=True)['meet_link'], LINK)
+        attach.assert_not_called()
+        self.post.assert_not_called()
+
+    def test_recording_mode_does_not_replace_pending_calendar_conference(self):
+        self.get.return_value = self.response(200, {'conferenceData': {'createRequest': {'status': {'statusCode': 'pending'}}}})
+        with patch.object(google, '_attach_recording_space') as attach:
+            with self.assertRaises(google.GoogleCalendarAPIError):
+                google.ensure_meet_event(self.event, managed_recording=True)
+        attach.assert_not_called()
+
+    def test_recording_attachment_retry_reuses_created_space(self):
+        from mobile_app import meeting_recordings as recordings
+        cached = {}
+        cache = Mock()
+        cache.lock.return_value = nullcontext()
+        cache.get_value.side_effect = cached.get
+        cache.set_value.side_effect = lambda key, value, **kw: cached.update({key: value})
+        cache.delete_value.side_effect = lambda key: cached.pop(key, None)
+        event = {'extendedProperties': {'private': {'patient_encounter': self.event.name}}}
+        space = {'name': 'spaces/test', 'meetingUri': LINK}
+        with patch.object(frappe, 'cache', cache), patch.object(recordings, '_request',
+                side_effect=[event, space, requests.Timeout(), event, {'hangoutLink': LINK}]) as request:
+            with self.assertRaises(requests.Timeout):
+                google._attach_recording_space(event, 'calendar-event-url', 'test-token', 'owner', 'event')
+            self.assertTrue(cached)
+            self.assertEqual(google._attach_recording_space(event, 'calendar-event-url', 'test-token', 'owner', 'event')['hangoutLink'], LINK)
+        self.assertEqual([c.args[0] for c in request.call_args_list], ['GET', 'POST', 'PATCH', 'GET', 'PATCH'])
+        self.assertFalse(cached)
+        sent = request.call_args.kwargs
+        self.assertEqual(sent['params']['sendUpdates'], 'none')
+        self.assertNotIn('createRequest', sent['json']['conferenceData'])
+        self.assertEqual(sent['json']['extendedProperties']['private']['patient_encounter'], self.event.name)
+
+    def test_attachment_recovers_success_after_response_timeout(self):
+        from mobile_app import meeting_recordings as recordings
+        cache = Mock()
+        cache.lock.return_value = nullcontext()
+        with patch.object(frappe, 'cache', cache), patch.object(recordings, '_request',
+                return_value={'hangoutLink': LINK}) as request:
+            self.assertEqual(google._attach_recording_space({}, 'url', 'token', 'owner', 'event')['hangoutLink'], LINK)
+        request.assert_called_once_with('GET', 'url', 'token')
+        cache.get_value.assert_not_called()
+
+    def test_cancelled_reservation_does_not_create_space(self):
+        from mobile_app import meeting_recordings as recordings
+        cache = Mock()
+        cache.lock.return_value = nullcontext()
+        with patch.object(frappe, 'cache', cache), patch.object(recordings, '_request',
+                return_value={'status': 'cancelled'}) as request:
+            with self.assertRaises(google.GoogleCalendarAPIError):
+                google._attach_recording_space({}, 'url', 'token', 'owner', 'event')
+        self.assertEqual(request.call_count, 1)
 
     def test_conflict_recovers_existing_meeting(self):
         self.get.side_effect=[self.response(404),self.response(200,{'hangoutLink':LINK})]

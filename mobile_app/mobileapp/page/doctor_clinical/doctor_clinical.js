@@ -91,7 +91,7 @@
                     else if (this.onlineOnly) this.switchSection('online');
                 }
                 if (this.opdOnly && this.canOPD) this.switchSection('opd');
-                if (this.onlineOnly && frappe.get_route()[1] !== 'room') this.switchSection(this.canOnline ? 'online' : this.canOPD ? 'opd' : 'doctors');
+                if (this.onlineOnly && !['room', 'doctors'].includes(frappe.get_route()[1])) this.switchSection(this.canOnline ? 'online' : this.canOPD ? 'opd' : 'doctors');
             }).catch(()=>this.$root.find('.ac-branch-filter').hide());
             this.$root.on('change','.ac-branch-filter',e=>{this.branchFilter=e.target.value;this.refilter();});
             this.initCalendar();
@@ -107,7 +107,7 @@
             this.calendarResizeObserver.observe(this.$root.find('.ac-calendar-area')[0]);
             if (this.onlineOnly) {
                 this.$root.find('[data-action="calendar"], [data-action="encounters"], [data-action="opd"], [data-action="settings"], [data-action="new"], [data-action="display"]').hide();
-                if (frappe.get_route()[1] !== 'room') this.switchSection(this.canOnline ? "online" : "doctors");
+                if (frappe.get_route()[1] !== 'room') this.switchSection(frappe.get_route()[1] === 'doctors' ? 'doctors' : this.canOnline ? "online" : "doctors");
             }
             this.$root.find('[data-action="settings"]').toggle(this.canSettings);
             if (this.sharedTools) this.$root.find('[data-action="encounters"], [data-action="display"]').show();
@@ -668,6 +668,9 @@
             const initials=(d.name || "Doctor").replace(/^Dr\.?\s+/i, "").split(/\s+/).filter(Boolean).slice(0,2).map(v=>v[0]).join("");
             return typeof d.image === "string" && /^(\/(?!\/)|https?:\/\/)/i.test(d.image) ? `<img src="${esc(d.image)}" alt="${esc(d.name)}" data-doctor-initials="${esc(initials)}" loading="lazy">` : esc(initials);
         }
+        googleSetupNotice(setup) {
+            return setup?.required && !setup.ready ? `<p class="ac-google-setup-warning" role="status">${esc(setup.message)} Open <strong>Doctors → Google account for online meetings</strong>.</p>` : '';
+        }
         onlineDoctorProfile(d, count, banner = false) {
             const photo=this.doctorPhoto(d);
             const diseases=d.diseases?.length ? d.diseases : (d.department || '').split('/').map(v=>v.trim()).filter(Boolean);
@@ -691,6 +694,7 @@
             const $dates=this.$root.find('.ac-date-controls').detach();
             $profile.html(selected ? `<button class="ac-btn" data-doctor="">${this.ownOnlineAppointments ? "My appointments" : "All doctors"}</button><div class="ac-online-profile-info">${this.onlineDoctorProfile(selected,selected.count,true)}</div>` : '');
             if(selected) {
+                $profile.find('.ac-banner-bio').append(this.googleSetupNotice(selected.google_setup));
                 const $controls=$('<div class="ac-banner-controls"></div>').append($dates);
                 $controls.append(`<div class="ac-online-view-switch" role="group" aria-label="Online appointment period"><span>View:</span>${['Day','Week','Month'].map(v=>`<button data-action="online-view" data-period="${v}" aria-pressed="${(this.onlineView || 'Day')===v}" class="${(this.onlineView || 'Day')===v?'selected':''}">${v}</button>`).join('')}</div>`);
                 $profile.append($controls);
@@ -711,7 +715,7 @@
                 const photo=this.doctorPhoto(d);
                 return `<article class="ac-online-card ac-schedule-card"><div class="ac-schedule-content">
                     <div class="ac-schedule-profile"><span class="ac-online-avatar">${photo}</span><div class="ac-schedule-specialty">${d.sr_qualification?`<b>${esc(d.sr_qualification)}</b>`:''}<span>${esc((d.diseases||[]).join(', ')||d.department||'')}</span></div></div>
-                    <h3>${esc(d.name)} ${this.onlineDoctorStatus(d)}</h3><div class="ac-schedule-stats"><div><small>Awaiting Check-in</small><strong>${awaiting(rows)} patients</strong></div><div><small>Checked In / Active</small><strong>${active(rows)} active</strong></div></div>
+                    <h3>${esc(d.name)} ${this.onlineDoctorStatus(d)}</h3>${this.googleSetupNotice(d.google_setup)}<div class="ac-schedule-stats"><div><small>Awaiting Check-in</small><strong>${awaiting(rows)} patients</strong></div><div><small>Checked In / Active</small><strong>${active(rows)} active</strong></div></div>
                     <h4>Schedule (${rows.length} total)</h4><div class="ac-schedule-preview" tabindex="0" aria-label="Appointment schedule">${rows.map(r=>`<div><time>${esc(moment(r.time, "HH:mm:ss").format("hh:mm A"))}</time><span>${esc(r.patient_name)}</span><small class="ac-badge ${esc(r.status.toLowerCase().replaceAll(' ','-'))}">${esc(r.status)}</small></div>`).join('')||'<p>No appointments for this selection</p>'}</div></div>
                     <div class="ac-schedule-footer"><span class="ac-schedule-date"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="5" width="16" height="16" rx="2"/><path d="M8 3v4m8-4v4M4 10h16m-12 5 2 2 5-5"/></svg>${esc(this.date.format('MMM D, YYYY'))}</span><button class="ac-btn" data-doctor="${esc(d.id)}">View Schedule →</button></div></article>`;
             }).join('') : '<p class="ac-empty">No doctors found.</p>');
@@ -734,6 +738,8 @@
             const visible = rows.filter(r => this.queue === "All" || r.status === map[this.queue]);
             if(this.section==='online' && this.onlineSort==='name') visible.sort((a,b)=>a.patient_name.localeCompare(b.patient_name)||a.time.localeCompare(b.time));
             else if(this.section==='online' && this.onlineSort==='time-desc') visible.reverse();
+            // Keep the selected ordering within each group, with completed visits last.
+            if(this.section==='online') visible.sort((a,b)=>Number(a.status==='Completed')-Number(b.status==='Completed'));
             const $next = $(`<div><div class="ac-counts">${Object.entries(statuses).map(([s,n]) => `<button data-queue="${s}" class="${this.queue === s ? "selected" : ""}"><span>${s}</span><b class="ac-count-${statusClass(s)}">${n}</b></button>`).join("")}</div>
                 <div class="ac-queue-list">${visible.length ? visible.map((r,i) => `${this.section === "online" && (i === 0 || visible[i-1].doctor_id !== r.doctor_id) ? `<h3 class="ac-online-doctor">${esc(r.doctor_name)}</h3>` : ""}<button class="ac-booking" data-booking="${esc(r.id)}" style="border-left-color:${this.color(r.doctor_id)}"><time><span class="ac-booking-date">${moment(r.date).format("D MMM")}</span>${moment(r.time,"HH:mm:ss").format("h:mm A")}</time><div><strong>${esc(r.patient_name)}</strong><span>${esc(r.doctor_name)}</span><span class="ac-badge ${statusClass(r.status)}">${statusMark(r.status)}${esc(r.status)}</span><small>${r.online ? "Online" : "In clinic"}</small></div>${icon("es-line-right-chevron")}</button>`).join("") : `<div class="ac-empty"><div>${icon("calendar")}</div><strong>${this.loading ? "Loading appointments..." : this.loadError ? "Appointments unavailable" : "No appointments here"}</strong><p>${this.loading ? "Waiting for the calendar server." : this.loadError ? "Use Refresh to retry. Your appointments have not been removed." : "Choose another date or clear your filters. New bookings appear automatically."}</p></div>`}</div></div>`);
             if(this.section==='online') {
@@ -810,7 +816,8 @@
                 const data = await frappe.xcall(`${API}.get_appointment`, {doctype: record.source_doctype, name: record.name});
                 if (serial !== this.detailRequest || !this.selected) return;
                 if (quiet && JSON.stringify(this.selected) === JSON.stringify(data)) {
-                    if(this.section==='online'){this.startWhatsAppProgress(this.selected);}
+                    if(this.section==='online')this.startWhatsAppProgress(this.selected);
+                    if(this.selected.online)this.startRecordingProgress(this.selected);
                     return;
                 }
                 const detailScroll=quiet?this.$root.find('.ac-detail-scroll').scrollTop():0;
@@ -825,7 +832,10 @@
             const stamp = value => value ? moment(value).format("D MMM, h:mm A") : "";
             // Keep historical consultation audit in the database, not the simplified appointment panel.
             const history = (r.history || []).filter(h => !/Checked In \u2192 In Consultation|In Consultation \u2192 Completed/.test($('<div>').html(h.content).text()));
-            const meet = !r.is_future && /^https:\/\/meet\.google\.com\//i.test(r.meet_link || "") ? `<a class="ac-btn" target="_blank" rel="noopener noreferrer" href="${esc(r.meet_link)}">Join video consultation</a>` : "";
+            const completedOnline = r.online && r.status === "Completed";
+            const meetingEnded = completedOnline || !!r.consultation_recording?.meeting_ended;
+            const meet = !meetingEnded && !r.is_future && /^https:\/\/meet\.google\.com\//i.test(r.meet_link || "") ? `<a class="ac-btn" target="_blank" rel="noopener noreferrer" href="${esc(r.meet_link)}">Join video consultation</a>` : "";
+            const joinControl = completedOnline ? this.recordingControl(r.consultation_recording) : r.can_start_google_meeting ? this.button('start-google-meeting', `${icon('es-line-web-link')} Start meeting`, 'ac-consult-join') : `<a class="ac-btn ac-consult-join" target="_blank" rel="noopener noreferrer" href="${esc(r.meet_link || '')}">${icon('es-line-web-link')} Join video consultation</a>`;
             const changeDoctorButton = r.online && (r.can_change_doctor || r.is_future) && r.status === "Pending" ? this.button("change-doctor", "Change doctor", "", r.is_future ? 'disabled aria-disabled="true" title="Available on the appointment date"' : "") : "";
             const sourceButton = r.can_open_source ? this.button("source", r.encounter ? "Open Patient Encounter" : "Open booking record", "ac-open-source") : "";
             const rescheduleButton = r.actions.includes("reschedule") ? this.button("reschedule", "Reschedule") : "";
@@ -837,20 +847,87 @@
                 <div class="ac-patient-heading"><span class="ac-eyebrow">APPOINTMENT DETAILS</span><h2>${esc(r.patient_name)}</h2><p>${esc(moment(r.date).format("dddd, D MMMM"))} &middot; ${esc(moment(r.time,"HH:mm:ss").format("h:mm A"))}</p></div>
                 <div class="ac-detail-scroll"><dl>${field("OPD token",r.opd_visit ? String(r.opd_visit.token_number).padStart(3,"0") : "")}${field("Branch",r.clinic_name)}${field("Doctor",r.doctor_name)}${field("Appointment mode",r.online ? "Online" : "In clinic")}${field("Phone",r.phone)}${field("Email",r.email)}${field("Patient",r.patient)}${field("Booking",r.name)}${field("Assigned agent",r.assigned_agent || "Unassigned")}${field("Encounter",r.encounter)}${field("Notes",r.notes)}${field("Decision reason",r.reason)}${field("Decision by",r.decision_by)}${field("Decision time",stamp(r.decision_at))}${field("Checked in",stamp(r.checked_in_at))}${field("Completed",stamp(r.completed_at))}${field("Completed by",r.completed_by)}</dl>
                 ${history.length ? `<details class="ac-history"><summary>Activity history</summary>${history.map(h => `<div><small>${esc(stamp(h.creation))} | ${esc(h.comment_by)}</small><p>${esc($('<div>').html(h.content).text())}</p></div>`).join("")}</details>` : ""}</div>
-                <div class="ac-detail-actions">${statusActions}${!r.online ? rescheduleButton : ""}${!r.is_future&&!r.online&&!r.opd_visit&&this.canSetBranch?this.button("branch","Set branch"):""}${!r.online ? changeDoctorButton : ""}${r.actions.filter(a => !r.online && !["claim", "assign", "reschedule", "check_in"].includes(a)).map(a => this.button(a,labels[a],a === "cancel" ? "ac-danger" : "ac-primary")).join("")}${!r.online ? meet : ""}${!r.online ? sourceButton : ""}${!r.actions.length && !["Checked In","Completed","Cancelled"].includes(r.status) ? '<p class="ac-muted">Actions are available to the responsible agent or assigned doctor.</p>' : ""}</div>`);
+                <div class="ac-detail-actions">${statusActions}${!r.online ? rescheduleButton : ""}${!r.is_future&&!r.online&&!r.opd_visit&&this.canSetBranch?this.button("branch","Set branch"):""}${!r.online ? changeDoctorButton : ""}${r.actions.filter(a => !r.online && !["claim", "assign", "reschedule", "check_in"].includes(a)).map(a => this.button(a,labels[a],a === "cancel" ? "ac-danger" : "ac-primary")).join("")}${meet && this.section!=='online' ? joinControl : ""}${!r.online ? sourceButton : ""}${!r.actions.length && !["Checked In","Completed","Cancelled"].includes(r.status) ? '<p class="ac-muted">Actions are available to the responsible agent or assigned doctor.</p>' : ""}</div>`);
+            if(r.online)this.$root.find('.ac-detail-actions').prepend(this.googleSetupNotice(r.doctor_google_setup));
             if(this.section==='online') {
                 const $detail=this.$root.find('.ac-detail-view');
                 const doctor=this.doctors.find(d=>d.id===r.doctor_id) || {name:r.doctor_name};
                 $detail.find('.ac-detail-top [data-action="close"]').html('Close &times;').attr('aria-label','Close appointment details');
                 $detail.find('.ac-patient-heading').append(`<small class="ac-booking-reference">${esc(r.name)}</small>`);
                 $detail.find('.ac-detail-scroll').prepend(`<section class="ac-drawer-summary"><small>SCHEDULED TIME</small><strong>${esc(moment(r.date).format('D MMM YYYY'))} &middot; ${esc(moment(r.time,'HH:mm:ss').format('h:mm A'))}</strong><span class="ac-badge ${statusClass(r.status)}">${statusMark(r.status)}${esc(r.status)}</span></section><section class="ac-drawer-doctor"><small>ASSIGNED DOCTOR</small><strong>${esc(doctor.name)}</strong><span>${esc([doctor.sr_qualification,doctor.department].filter(Boolean).join(' · '))}</span></section><section class="ac-drawer-consult">
-                    <div class="ac-consult-heading"><span class="ac-consult-video"><i class="fa fa-video-camera" aria-hidden="true"></i></span><div><strong>Online consultation</strong><span class="ac-consult-subtitle ${meet?'available':''}">${meet ? 'Video consultation link available' : 'No video link available yet'}</span></div>${meet?this.button('copy-meet',icon('es-line-copy'),'ac-consult-copy','aria-label="Copy consultation link" title="Copy consultation link"'):''}</div>
-                    ${meet?`<div class="ac-consult-controls"><a class="ac-btn ac-consult-join" target="_blank" rel="noopener noreferrer" href="${esc(r.meet_link)}">${icon('es-line-web-link')} Join video consultation</a>${this.button('resend-whatsapp',`${icon('es-line-reload')} Resend`,'ac-consult-resend','disabled')}</div>`:''}
+                    <div class="ac-consult-heading"><span class="ac-consult-video"><i class="fa fa-video-camera" aria-hidden="true"></i></span><div><strong>Online consultation</strong><span class="ac-consult-subtitle ${meet?'available':''}">${meetingEnded ? 'Meeting ended' : meet ? 'Video consultation link available' : 'No video link available yet'}</span></div>${meet?this.button('copy-meet',icon('es-line-copy'),'ac-consult-copy','aria-label="Copy consultation link" title="Copy consultation link"'):''}</div>
+                    ${meet?`<div class="ac-consult-controls">${joinControl}${meet?this.button('resend-whatsapp',`${icon('es-line-reload')} Resend`,'ac-consult-resend','disabled'):''}</div>`:''}
                 </section><h3 class="ac-detail-section-title">PATIENT &amp; BOOKING INFORMATION</h3>`);
                 this.renderWhatsAppProgress(r.whatsapp_notification);
                 this.startWhatsAppProgress(r);
                 if(!this.$root.find('.ac-detail-view :focus').length) $detail.find('[data-action="close"]').trigger('focus');
             }
+            if(r.online){this.renderRecording(r.consultation_recording);this.startRecordingProgress(r);}
+        }
+        recordingControl(recording) {
+            const video=(recording?.recordings || []).find(video=>/^https:\/\/drive\.google\.com\/file\/d\/[A-Za-z0-9_-]+\/view$/.test(video.url || ''));
+            const label=`${icon('es-line-web-link')} Open recording`;
+            if(video)return `<a class="ac-btn ac-consult-join ac-open-recording" target="_blank" rel="noopener noreferrer" href="${esc(video.url)}">${label}</a>`;
+            return this.button('open-recording',label,'ac-consult-join ac-open-recording',`disabled aria-disabled="true" title="${esc(recording?.status==='Recording missing' ? 'Recording missing: The doctor joined the meeting using a different Google account.' : recording?.last_error || recording?.status || 'No recording available for this appointment')}"`);
+        }
+        renderRecording(recording) {
+            const $detail=this.$root.find('.ac-detail-view');
+            const completed=this.selected?.online && this.selected.status==='Completed';
+            $detail.find('.ac-open-recording, .ac-recording-progress, .ac-calendar-recording').remove();
+            if(!recording && !completed)return;
+            let $consult=$detail.find('.ac-drawer-consult');
+            if(!$consult.length)$consult=$('<section class="ac-drawer-consult ac-calendar-recording" aria-label="Consultation recording"><div class="ac-consult-heading"><div><strong>Online consultation</strong><span class="ac-consult-subtitle"></span></div></div></section>').prependTo($detail.find('.ac-detail-scroll'));
+            $consult.find('.ac-consult-heading').append(this.recordingControl(recording));
+            if(recording?.meeting_ended)$consult.find('.ac-consult-subtitle').text('Meeting ended');
+            else if(completed || $consult.hasClass('ac-calendar-recording'))$consult.find('.ac-consult-subtitle').text(recording?.status || 'No recording available');
+            if(!recording)return;
+            const steps=['Recording','Processing','Saved'];
+            const current={'Recording':0,'Recording processing':1,'Recording saved':2}[recording.status] ?? -1;
+            const descriptions={
+                'Waiting for meeting':'Recording will start when an eligible host or co-host joins.',
+                'Recording not started':'The call is active, but Google has not reported an active recording.',
+                'Waiting for Google recording':'The meeting ended, but Google has not reported a recording.',
+                'No recording found':'Google has not provided a recording for this appointment.',
+                'Meeting in progress':'The meeting is active. Waiting for Google to confirm recording status.'
+            };
+            const error=recording.status==='Recording missing' ? 'Recording missing: The doctor joined the meeting using a different Google account.' : recording.last_error;
+            const label=current>=0?steps[current]:recording.status;
+            const checkedAt=recording.last_sync_at?moment(recording.last_sync_at).format('D MMM, h:mm A'):'';
+            $('<div class="ac-recording-progress" role="status" aria-live="polite" aria-atomic="true"></div>').appendTo($consult).html(
+                `<div class="ac-whatsapp-heading ac-recording-heading"><strong>${icon('es-line-video')} Recording: ${esc(label)}</strong>${checkedAt?`<time title="Last checked ${esc(checkedAt)}">Updated ${esc(moment(recording.last_sync_at).format('h:mm A'))}</time>`:''}</div>
+                 <ol class="ac-whatsapp-steps ac-recording-steps" aria-label="Recording progress: ${esc(label)}">${steps.map((step,index)=>`<li class="${index<current?'done':index===current?'current':''}" ${index===current?'aria-current="step"':''}><span class="ac-whatsapp-node" aria-hidden="true">${index<current || (index===current && current===2)?icon('es-line-check'):index===current?icon(current===0?'es-line-video':'es-line-reload'):''}</span><span>${step}</span></li>`).join('')}</ol>
+                 ${descriptions[recording.status]?`<small class="ac-recording-note">${esc(descriptions[recording.status])}</small>`:''}
+                 ${error?`<small class="text-danger ac-recording-error ${recording.status==='Recording missing'?'ac-recording-alert':''}">${esc(error)}</small>`:''}`);
+
+        }
+        startRecordingProgress(record) {
+            clearTimeout(this.recordingTimer);
+            const epoch=this.whatsAppEpoch;
+            const current=()=>epoch===this.whatsAppEpoch && this.selected?.id===record.id && !!this.selected?.online && activeRoute();
+            const poll=async()=>{
+                if(!current())return;
+                if(!document.hidden && !this.mutating) {
+                    try {
+                        const data=await frappe.xcall(`${API}.get_appointment`,{doctype:record.source_doctype,name:record.name});
+                        if(!current())return;
+                        const endedChanged=!!data.consultation_recording?.meeting_ended!==!!this.selected.consultation_recording?.meeting_ended;
+                        if(data.status!==this.selected.status || endedChanged){this.selected=data;this.renderDetail(data);this.fetch(true);return;}
+                        this.selected.consultation_recording=data.consultation_recording;
+                        this.renderRecording(data.consultation_recording);
+                    } catch(error) { if(current())this.close();return; }
+                }
+                if(current())this.recordingTimer=setTimeout(poll,15000);
+            };
+            if(record.consultation_recording)this.recordingTimer=setTimeout(poll,15000);
+        }
+        async refreshRecording() {
+            const record=this.selected;
+            if(!record || this.refreshingRecording)return;
+            this.refreshingRecording=true;
+            try {
+                const data=await frappe.xcall('mobile_app.meeting_recordings.refresh_recording',{doctype:record.source_doctype,name:record.name});
+                if(this.selected?.id===record.id){this.selected.consultation_recording=data;this.renderDetail(this.selected);this.fetch(true);}
+            } finally {this.refreshingRecording=false;}
         }
         renderWhatsAppProgress(notification) {
             const $consult=this.$root.find('.ac-drawer-consult');
@@ -865,6 +942,22 @@
             const descriptions={Queued:'Waiting to send.',Sending:'Sending the consultation link.',Sent:'Accepted by WhatsApp. Waiting for delivery confirmation.',Delivered:'Delivery to the patient confirmed.',Read:'The patient has read the message.',Failed:'The message could not be sent or delivered.',Skipped:'The message was not sent.',Unknown:'Check WhatsApp Hub before resending; the previous delivery is unconfirmed.'};
             const sentAt=notification.sent_at && moment(notification.sent_at).isValid() ? `Sent at ${moment(notification.sent_at).format('h:mm A')}` : '';
             $progress.html(`<div class="ac-whatsapp-heading"><strong>${icon('es-line-chat')} WhatsApp: ${esc(state)}</strong>${sentAt?`<time title="${esc(moment(notification.sent_at).format('D MMM YYYY, h:mm A'))}">${esc(sentAt)}</time>`:''}</div><ol class="ac-whatsapp-steps" aria-label="WhatsApp sending progress: ${esc(state)}" title="${esc(descriptions[state]||'')}">${steps.map((step,i)=>`<li class="${i<current?'done':i===current?'current':''}" ${i===current?'aria-current="step"':''}><span class="ac-whatsapp-node">${icon('es-line-check')}</span><span>${esc(step)}</span></li>`).join('')}</ol><small class="ac-whatsapp-error" ${notification.last_error||current<0?'':'hidden'}>${esc(notification.last_error || (current<0?descriptions[state]:'') || '')}</small>`);
+        }
+        async startGoogleMeeting() {
+            const record=this.selected;
+            if(!record?.can_start_google_meeting || this.startingGoogleMeeting)return;
+            const popup=window.open('about:blank','_blank');
+            if(popup){popup.opener=null;popup.document.body.textContent='Preparing your consultation...';}
+            this.startingGoogleMeeting=true;
+            try {
+                const result=await frappe.xcall('mobile_app.consultation_join.start',{doctype:record.source_doctype,name:record.name});
+                if(popup && !popup.closed && result.email) {
+                    popup.document.body.textContent='Join this consultation using '+result.email+'. Google recording requires this verified account in a desktop browser. ';
+                    const link=popup.document.createElement('a');link.href=result.url;link.textContent='Join consultation';link.rel='noreferrer';popup.document.body.appendChild(link);
+                } else if(popup && !popup.closed)popup.location.href=result.url;
+                else window.location.href=result.url;
+            } catch(error) {if(popup && !popup.closed)popup.close();}
+            finally {this.startingGoogleMeeting=false;}
         }
         async copyConsultationLink() {
             const link=this.selected?.meet_link;
@@ -889,10 +982,11 @@
                 }
             } catch(error) { /* Frappe displays the server error; no automatic retry. */ } finally {
                 this.resendingWhatsApp=false;
-                if(this.selected?.id===record.id){this.renderWhatsAppProgress(this.selected.whatsapp_notification);this.startWhatsAppProgress(this.selected);}
+                if(this.selected?.id===record.id){this.renderWhatsAppProgress(this.selected.whatsapp_notification);this.startWhatsAppProgress(this.selected);this.startRecordingProgress(this.selected);}
             }
         }
         stopWhatsAppProgress() {
+            clearTimeout(this.recordingTimer);
             clearTimeout(this.whatsAppTimer);
             this.whatsAppTimer=null;
             this.whatsAppEpoch=(this.whatsAppEpoch || 0)+1;
@@ -984,6 +1078,8 @@
                 return window.open(`/app/${frappe.router.slug(doctype)}/${encodeURIComponent(name)}`, "_blank", "noopener,noreferrer");
             }
             if (!this.selected || this.mutating || button?.prop("disabled")) return;
+            if (action === 'start-google-meeting') return this.startGoogleMeeting();
+            if (action === 'refresh-recording') return this.refreshRecording();
             if (action === 'copy-meet') return this.copyConsultationLink();
             if (action === 'resend-whatsapp') return this.resendWhatsApp();
             if (action === "reschedule") return frappe.prompt([
@@ -1129,6 +1225,7 @@
             if (this.accessBlocked) return;
             this.refreshOnlineAccess();
             const route=frappe.get_route();
+            if(route[1]==='doctors' && !this.opdOnly && this.section!=='doctors') this.switchSection('doctors');
             if(route[1]==='settings' && this.canSettings && this.section!=='settings') this.switchSection('settings');
             if(route[1]==='room' && route[2]){
                 this.opd.selectedRoom=route[2];this.opd.section='room';

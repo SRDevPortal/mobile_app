@@ -1,0 +1,153 @@
+{
+ "doctype": "DocType",
+ "name": "Online Consultation Meeting",
+ "module": "MobileApp",
+ "field_order": [
+  "appointment_key",
+  "reference_doctype",
+  "reference_name",
+  "google_account",
+  "client_id",
+  "space_name",
+  "meet_link",
+  "folder_id",
+  "auto_complete",
+  "grace_seconds",
+  "tracking_since",
+  "sync_until",
+  "next_sync_at",
+  "last_sync_at",
+  "status",
+  "last_error",
+  "recordings",
+  "auto_completed",
+  "doctor_join_user",
+  "doctor_google_email",
+  "doctor_google_subject",
+  "doctor_confirmed_at"
+ ],
+ "fields": [
+  {
+   "fieldname": "appointment_key",
+   "label": "Appointment key",
+   "fieldtype": "Data",
+   "reqd": 1,
+   "unique": 1
+  },
+  {
+   "fieldname": "reference_doctype",
+   "fieldtype": "Link",
+   "label": "Reference Doctype",
+   "options": "DocType"
+  },
+  {
+   "fieldname": "reference_name",
+   "fieldtype": "Dynamic Link",
+   "label": "Reference Name",
+   "options": "reference_doctype"
+  },
+  {
+   "fieldname": "google_account",
+   "fieldtype": "Data",
+   "label": "Google Account"
+  },
+  {
+   "fieldname": "client_id",
+   "fieldtype": "Data",
+   "label": "Client Id"
+  },
+  {
+   "fieldname": "space_name",
+   "fieldtype": "Data",
+   "label": "Space Name"
+  },
+  {
+   "fieldname": "meet_link",
+   "fieldtype": "Data",
+   "label": "Meet Link"
+  },
+  {
+   "fieldname": "folder_id",
+   "fieldtype": "Data",
+   "label": "Folder Id"
+  },
+  {
+   "fieldname": "auto_complete",
+   "fieldtype": "Check",
+   "label": "Auto Complete"
+  },
+  {
+   "fieldname": "grace_seconds",
+   "fieldtype": "Int",
+   "label": "Grace Seconds"
+  },
+  {
+   "fieldname": "tracking_since",
+   "fieldtype": "Data",
+   "label": "Tracking Since"
+  },
+  {
+   "fieldname": "sync_until",
+   "fieldtype": "Datetime",
+   "label": "Sync Until"
+  },
+  {
+   "fieldname": "next_sync_at",
+   "fieldtype": "Datetime",
+   "label": "Next Sync At"
+  },
+  {
+   "fieldname": "last_sync_at",
+   "fieldtype": "Datetime",
+   "label": "Last Sync At"
+  },
+  {
+   "fieldname": "status",
+   "fieldtype": "Data",
+   "label": "Status"
+  },
+  {
+   "fieldname": "last_error",
+   "fieldtype": "Small Text",
+   "label": "Last Error"
+  },
+  {
+   "fieldname": "recordings",
+   "fieldtype": "Long Text",
+   "label": "Recordings"
+  },
+  {
+   "fieldname": "auto_completed",
+   "fieldtype": "Check",
+   "label": "Auto Completed"
+  },
+  {
+   "fieldname": "doctor_join_user",
+   "label": "Doctor who confirmed Google account",
+   "fieldtype": "Link",
+   "read_only": 1,
+   "options": "User"
+  },
+  {
+   "fieldname": "doctor_google_email",
+   "label": "Confirmed Google email",
+   "fieldtype": "Data",
+   "read_only": 1
+  },
+  {
+   "fieldname": "doctor_google_subject",
+   "label": "Confirmed Google identity",
+   "fieldtype": "Data",
+   "read_only": 1
+  },
+  {
+   "fieldname": "doctor_confirmed_at",
+   "label": "Google account confirmed at",
+   "fieldtype": "Datetime",
+   "read_only": 1
+  }
+ ],
+ "permissions": [],
+ "autoname": "field:appointment_key",
+ "track_changes": 1
+}

@@ -1,0 +1,88 @@
+{
+ "doctype": "DocType",
+ "name": "Online Consultation Doctor Account",
+ "module": "MobileApp",
+ "autoname": "field:practitioner",
+ "field_order": [
+  "practitioner",
+  "google_email",
+  "verified_subject",
+  "verified_user",
+  "verified_at",
+  "connection_binding",
+  "recording_test_passed_at",
+  "test_event_id",
+  "test_space",
+  "test_meet_link",
+  "test_started_at",
+  "test_message"
+ ],
+ "fields": [
+  {
+   "fieldname": "practitioner",
+   "label": "Practitioner",
+   "fieldtype": "Link",
+   "options": "Healthcare Practitioner",
+   "reqd": 1,
+   "unique": 1
+  },
+  {
+   "fieldname": "google_email",
+   "label": "Google Email",
+   "fieldtype": "Data"
+  },
+  {
+   "fieldname": "verified_subject",
+   "label": "Verified Subject",
+   "fieldtype": "Data"
+  },
+  {
+   "fieldname": "verified_user",
+   "label": "Verified By (Clinic User)",
+   "fieldtype": "Link",
+   "options": "User"
+  },
+  {
+   "fieldname": "verified_at",
+   "label": "Verified At",
+   "fieldtype": "Datetime"
+  },
+  {
+   "fieldname": "connection_binding",
+   "label": "Connection Binding",
+   "fieldtype": "Data"
+  },
+  {
+   "fieldname": "recording_test_passed_at",
+   "label": "Recording Test Passed At",
+   "fieldtype": "Datetime"
+  },
+  {
+   "fieldname": "test_event_id",
+   "label": "Test Event Id",
+   "fieldtype": "Data"
+  },
+  {
+   "fieldname": "test_space",
+   "label": "Test Space",
+   "fieldtype": "Data"
+  },
+  {
+   "fieldname": "test_meet_link",
+   "label": "Test Meet Link",
+   "fieldtype": "Data"
+  },
+  {
+   "fieldname": "test_started_at",
+   "label": "Test Started At",
+   "fieldtype": "Data"
+  },
+  {
+   "fieldname": "test_message",
+   "label": "Test Message",
+   "fieldtype": "Small Text"
+  }
+ ],
+ "permissions": [],
+ "track_changes": 1
+}

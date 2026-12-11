@@ -256,6 +256,11 @@ def _actions(doc, workflow, context):
             actions.append(action)
     if can_manage and status in ("Pending", "Approved") and not cint(doc.get("docstatus")):
         actions.append("reschedule")
+    if online and 'approve' in actions:
+        from mobile_app.doctor_google_account import status as google_status
+        setup = google_status(_doctor(doc)[0])
+        if setup['required'] and not setup['ready']:
+            actions.remove('approve')
     return [action for action in actions if action == "reschedule"] if _is_future_appointment(doc) else actions
 
 
@@ -299,6 +304,17 @@ def _serialize(doc, workflow, context, details=False):
     if details:
         from mobile_app.consultation_notifications import summary
         out['whatsapp_notification'] = summary(workflow) if online else None
+        if online:
+            from mobile_app.doctor_google_account import status as google_status
+            out['doctor_google_setup'] = google_status(doctor_id)
+            from mobile_app.consultation_join import can_start
+            out['can_start_google_meeting'] = can_start(doc, context)
+            from mobile_app.meeting_recordings import summary as recording_summary
+            recording = recording_summary(doc)
+            if recording:
+                out['consultation_recording'] = recording
+                if recording.get('meeting_ended'):
+                    out['can_start_google_meeting'] = False
         out.update(notes=doc.get("sr_notes") or doc.get("page_url_disease") or "",
                    meet_link=doc.get("google_meet_link"), reason=workflow.get("decision_reason"),
                    decision_by=workflow.get("decision_by"), decision_at=workflow.get("decision_at"),
@@ -470,6 +486,8 @@ def get_calendar(start, end):
             if row.disease:
                 disease_tags.setdefault(row.parent, []).append(row.disease)
     for doctor in doctors:
+        from mobile_app.doctor_google_account import status as google_status
+        doctor['google_setup'] = google_status(doctor.id)
         doctor['accepts_online_appointments'] = bool(cint(doctor.get('custom_accept_online_appointments')))
         doctor["diseases"] = disease_tags.get(doctor.id, [])
         if (doctor.get("image") or "").startswith("/private/files/"):

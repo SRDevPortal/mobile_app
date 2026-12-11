@@ -17,6 +17,7 @@ class TestConsultationSettings(unittest.TestCase):
         doc=frappe.get_doc(api.DT)
         doc.update({'enabled':1,'public_url':'https://test-clinic.example.com',
             'google_account':'clinic@example.com','client_id':'test-client','client_secret':'test-secret',
+            'recording_enabled':0,'recording_auto_complete':0,
             'whatsapp_enabled':0,'access_type':'OPEN','duration_minutes':30})
         doc.save()
         doc.flags.saving_google_authorization=True
@@ -39,8 +40,8 @@ class TestConsultationSettings(unittest.TestCase):
         self.assertEqual(result['callback_url'],'https://test-clinic.example.com'+api.CALLBACK)
 
     def test_settings_and_oauth_only_include_current_workflow(self):
-        retired = {'recording_enabled', 'auto_complete', 'recording_storage',
-                   'recording_folder_id', 'max_recording_mb', 'completion_grace_seconds',
+        retired = {'auto_complete', 'recording_storage',
+                   'max_recording_mb', 'completion_grace_seconds',
                    'recording_notice', 'doctor_accounts'}
         self.assertFalse(retired.intersection(api.get_settings()))
         self.assertTrue(all(not frappe.get_meta(api.DT).has_field(field) for field in retired))
@@ -58,6 +59,28 @@ class TestConsultationSettings(unittest.TestCase):
         with patch('wa_chat_hub.interakt.template_selection.resolve_chat_template') as resolve:
             doc.validate()
         resolve.assert_not_called()
+
+    def test_recording_scopes_are_requested_only_when_enabled(self):
+        from mobile_app.meeting_recordings import required_scopes
+        api.save_settings({'recording_enabled':1},api.get_settings()['revision'])
+        scopes=set(parse_qs(urlsplit(oauth.authorize_access()['url']).query)['scope'][0].split())
+        self.assertTrue(required_scopes({}).issubset(scopes))
+        api.save_settings({'recording_enabled':0},api.get_settings()['revision'])
+        scopes=set(parse_qs(urlsplit(oauth.authorize_access()['url']).query)['scope'][0].split())
+        self.assertNotIn('https://www.googleapis.com/auth/drive.metadata',scopes)
+
+    def test_recording_settings_reject_invalid_folder_and_wait(self):
+        for values in ({'recording_folder_id':'https://drive.google.com/folders/folder'},
+                       {'recording_grace_seconds':-1}, {'recording_grace_seconds':7200}):
+            with self.assertRaises(frappe.ValidationError):
+                api.save_settings(values,api.get_settings()['revision'])
+
+    def test_recording_controls_are_settings_admin_only(self):
+        from mobile_app import meeting_recordings as recording
+        frappe.set_user('Guest')
+        for call in (recording.test_capability, lambda:recording.create_recording_folder('revision')):
+            with self.assertRaises(frappe.PermissionError):
+                call()
 
     def test_admin_can_explicitly_reveal_only_client_secret(self):
         response=api.reveal_client_secret(api.get_settings()['revision'])

@@ -46,6 +46,9 @@ def authorize_access(g_calendar: str = None, reauthorize: bool = False):
     scopes = [CALENDAR_SCOPE, CALENDAR_METADATA_SCOPE]
     if use_site or frappe.conf.get('google_meet_access_type') == 'OPEN':
         scopes.append(MEET_SCOPE)
+    if use_site and site_settings.get('recording_enabled'):
+        from mobile_app.meeting_recordings import authorization_scopes
+        scopes = sorted(set(scopes) | authorization_scopes(site_settings))
     owner = site_settings.google_account if use_site else frappe.conf.get('google_calendar_id')
     frappe.cache.set_value('consultation_google_oauth:' + state, {
         'user': frappe.session.user, 'calendar': calendar.name, 'redirect_uri': callback_url,
@@ -63,6 +66,12 @@ def authorize_access(g_calendar: str = None, reauthorize: bool = False):
 
 @frappe.whitelist()
 def callback(state=None, code=None, error=None, **kwargs):
+    if isinstance(state, str) and state.startswith('doctor_profile_'):
+        from mobile_app.doctor_google_account import callback_response
+        return callback_response(state, code=code, error=error)
+    if isinstance(state, str) and state.startswith('doctor_'):
+        from mobile_app.consultation_join import callback_response
+        return callback_response(state, code=code, error=error)
     from mobile_app.clinical_access import require_settings
     require_settings()
     key = 'consultation_google_oauth:' + (state or '')

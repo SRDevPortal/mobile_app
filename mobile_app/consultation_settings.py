@@ -5,6 +5,7 @@ import frappe
 
 DT = 'Online Consultation Settings'
 FIELDS = ('enabled','public_url','google_account','client_id','access_type','duration_minutes',
+          'recording_enabled','doctor_google_join','recording_folder_id','recording_auto_complete','recording_grace_seconds',
           'whatsapp_enabled','whatsapp_channel','whatsapp_template','whatsapp_language','whatsapp_include_datetime')
 CALLBACK = '/api/method/mobile_app.google_consultation_oauth.callback'
 
@@ -40,6 +41,8 @@ def get_settings():
         'has_client_secret':bool(doc.get_password('client_secret',raise_exception=False)),
         'callback_url':(doc.public_url or '').rstrip('/') + CALLBACK if doc.public_url else '',
         'site':frappe.local.site,
+        'recording_sync_last_run':frappe.cache.get_value('mobile_app_recording_sync_last_run'),
+        'scheduler_enabled':bool(frappe.db.get_single_value('System Settings','enable_scheduler')),
         'channels':frappe.get_all('Chat Channel Account',filters={'channel_type':'Interakt','is_active':1},pluck='name')
             if frappe.db.exists('DocType','Chat Channel Account') else []}
 

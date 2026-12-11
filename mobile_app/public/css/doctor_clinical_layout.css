@@ -709,6 +709,7 @@ body.ma-calendar-active .container.page-body {max-width:none;padding:0}
 .ac-drawer-consult {align-items:stretch;gap:14px;padding:14px;border-radius:16px;background:linear-gradient(115deg,#ecfdf5 0%,#f4fbfa 72%,#eafbf4 100%);border-color:#99f6c5;color:#073b31}
 .ac-consult-heading {display:flex;align-items:center;gap:10px;min-width:0}
 .ac-consult-heading>div {flex:1;min-width:0}
+.ac-drawer-consult .ac-consult-heading .ac-open-recording {display:inline-flex;align-items:center;justify-content:center;gap:7px;flex:0 0 auto;margin-left:auto;align-self:flex-start;min-height:34px;padding:7px 12px;border-radius:12px;background:#fff;line-height:18px;font-size:12px;font-weight:600;box-shadow:none}
 .ac-consult-heading strong {display:block;font-size:12px;line-height:18px;font-weight:700}
 .ac-consult-subtitle {display:block;color:#27836e;font-size:11px;line-height:18px}
 .ac-consult-subtitle.available::before {content:"";display:inline-block;width:5px;height:5px;margin-right:4px;background:#10b981;border-radius:50%;vertical-align:middle}
@@ -819,3 +820,14 @@ body.ma-calendar-active .modal-footer {position:static;flex-wrap:wrap}
 
 /* A denied request must replace the clinical UI, including its controls. */
 .ac-access-message { padding: 32px; width: 100%; align-self: flex-start; }
+
+/* Recording status remains inside the appointment consultation card. */
+.ac-drawer-consult .ac-recording-progress {display:grid;gap:12px;width:100%}
+.ac-recording-note,.ac-recording-error {font-size:11px;line-height:16px}
+.ac-drawer-consult .ac-recording-alert {display:block;padding:10px 12px;border:1px solid #b91c1c;border-radius:8px;background:#b91c1c;color:#fff !important;font-weight:500}
+.ac-recording-note {color:#5c7e75}
+#doctor-clinical-root .ac-recording-progress, .ac-drawer-consult .ac-recording-progress { border-top: 1px solid #a7f3d0; margin-top: 12px; padding-top: 12px; overflow-wrap: anywhere; }
+
+/* Doctor Google verification stays inside the clinical app. */
+.ac-shell .dd-google-actions { display:flex; flex-wrap:wrap; gap:8px; margin:12px 0; }
+.ac-shell .ac-google-setup-warning { grid-column:1 / -1; padding:10px 12px; margin:10px 0; border:1px solid #f2ce79; border-radius:8px; background:#fff9e8; color:#704b08; font-size:12px; overflow-wrap:anywhere; }

@@ -163,6 +163,17 @@ frappe.provide("mobile_app");
                     <button class="ac-btn ac-primary" data-dd="save-appointment-modes">Save appointment settings</button>
                     <div class="dd-online-error" role="alert"></div>
                 </fieldset>
+                <section class="dd-online-setting dd-google-setting" aria-label="Doctor Google co-host setup" ${d.accepts_online_appointments?'':'hidden'}>
+                    <h3>Google account for online meetings</h3>
+                    <p class="dd-note">Enter the Google email this doctor will use for meetings, then verify it with Google. It can differ from the clinic login email. The app configures co-host access and automatic recording when approving each consultation.</p>
+                    <label for="dd-google-email">Google co-host email</label>
+                    <input id="dd-google-email" class="form-control" type="email" required autocomplete="off" value="${esc(d.google_setup?.email || '')}" ${d.can_edit?'':'disabled'}>
+                    <div class="dd-google-actions">
+                        ${d.google_setup?.can_verify?'<button class="ac-btn ac-primary" data-dd="google-verify">Verify with Google</button>':'<small>Profile edit permission is required to verify this Google account.</small>'}
+                    </div>
+                    <p role="status" class="dd-google-state ${d.google_setup?.ready?'text-success':'text-warning'}"><strong>${esc(d.google_setup?.verified ? 'Google email verified' : 'Email verification needed')}</strong><br>${esc(d.google_setup?.message || '')}</p>
+                    <div class="dd-google-error text-danger" role="alert"></div>
+                </section>
                 <div class="dd-mode" role="group" aria-label="Availability editing mode">
                     <button class="ac-btn dd-setting" data-dd="weekly"><strong>Working Schedule</strong><span>Set weekly days and working hours</span></button>
                     <button class="ac-btn dd-setting" data-dd="date"><strong>Leave / Holiday</strong><span>Mark a single day or a date range</span></button>
@@ -300,6 +311,7 @@ frappe.provide("mobile_app");
             finally {this.saving = false; this.$root.find("button, input, select").prop("disabled", false);}
         }
         action(action) {
+            if (action.startsWith('google-')) return this.googleSetup(action);
             if (this.saving) return;
             if (action === "edit-diseases") return this.editDiseases();
             if (action === "edit-about") return this.editAbout();
@@ -435,7 +447,105 @@ frappe.provide("mobile_app");
             });
             dialog.show();
         }
+        async googleSetup(action) {
+            if(this.googleBusy || this.saving || action!=='google-verify')return;
+            const doctor=this.data.doctor, setup=doctor.google_setup || {};
+            const input=this.$root.find('#dd-google-email')[0];
+            if(!input?.reportValidity())return;
+            const email=String(input.value || '').trim().toLowerCase();
+            this.updatePriceRequirements();
+            if(!this.$root.find('.dd-online-enabled').prop('checked')) {
+                this.$root.find('.dd-google-error').text('Enable Online to verify this Google email.');return;
+            }
+            if(!this.$root.find('#dd-opd-price, #dd-online-price').toArray().every(field=>field.reportValidity()))return;
+            const appointmentSettings={doctor_modified:doctor.modified,
+                opd_enabled:this.$root.find('.dd-opd-enabled').prop('checked')?1:0,online_enabled:1,
+                op_consulting_charge:this.$root.find('#dd-opd-price').val(),
+                online_consulting_charge:this.$root.find('#dd-online-price').val(),
+                metrics_modified:doctor.metrics_modified};
+            clearTimeout(this.googleTimer);
+            const epoch=this.googleVerificationEpoch=(this.googleVerificationEpoch || 0)+1;
+            const popup=window.open('about:blank','_blank');
+            if(popup){popup.opener=null;popup.document.body.textContent='Preparing Google verification...';}
+            this.googleBusy=true;
+            let waiting=false;
+            this.$root.find('fieldset.dd-online-setting').prop('disabled',true);
+            this.$root.find('.dd-google-actions button').prop('disabled',true);
+            this.$root.find('.dd-google-error').empty();
+            const api='mobile_app.doctor_google_account';
+            try {
+                const saved=await frappe.xcall(`${api}.save_email`,{practitioner:doctor.id,email,expected_revision:setup.revision || ''});
+                doctor.google_setup=saved;
+                this.showGoogleState(saved);
+                const result=await frappe.xcall(`${api}.verify`,{practitioner:doctor.id,expected_revision:saved.revision,
+                    appointment_settings:JSON.stringify(appointmentSettings)});
+                if(result?.url) {
+                    if(popup && !popup.closed) {
+                        popup.location.href=result.url;
+                        waiting=true;
+                        this.$root.find('.dd-google-state').removeClass('text-success').addClass('text-warning').text('Finish verification in the Google window. Appointment settings will save automatically after verification.');
+                        this.waitForGoogleVerification(doctor.id,saved.revision,email,popup,epoch);
+                    } else window.location.href=result.url;
+                }
+            } catch(error) {
+                if(popup && !popup.closed)popup.close();
+                this.$root.find('.dd-google-error').text('Google verification could not finish. Review the error and retry.');
+            } finally {
+                if(!waiting)this.finishGoogleVerification();
+            }
+        }
+        finishGoogleVerification() {
+            this.googleBusy=false;
+            this.$root.find('.dd-google-actions button').prop('disabled',false);
+            this.$root.find('fieldset.dd-online-setting').prop('disabled',!this.data.doctor.can_edit);
+        }
+        showGoogleState(setup) {
+            this.$root.find('.dd-google-state').toggleClass('text-success',!!setup.verified).toggleClass('text-warning',!setup.verified)
+                .html(`<strong>${esc(setup.verified?'Google email verified':'Email verification needed')}</strong><br>${esc(setup.message || '')}`);
+        }
+        waitForGoogleVerification(practitioner,revision,email,popup,epoch) {
+            const deadline=Date.now()+10*60*1000;
+            const poll=async()=>{
+                if(epoch!==this.googleVerificationEpoch)return;
+                if(this.selected!==practitioner || !this.$root.is(':visible') || !this.owner.checkSessionUser()) {
+                    this.finishGoogleVerification();return;
+                }
+                try {
+                    const result=await frappe.xcall('mobile_app.doctor_google_account.get_status',{practitioner});
+                    if(epoch!==this.googleVerificationEpoch)return;
+                    if(this.selected!==practitioner){this.finishGoogleVerification();return;}
+                    if(result.email!==email) {
+                        this.$root.find('.dd-google-error').text('The saved email changed. Refresh this profile before verifying again.');
+                        this.finishGoogleVerification();
+                        return;
+                    }
+                    if(result.verified && result.revision!==revision) {
+                        this.data.doctor.google_setup=result;
+                        Object.assign(this.data.doctor,result.appointment_settings || {});
+                        this.showGoogleState(result);
+                        this.$root.find('.dd-online-error').empty();
+                        this.finishGoogleVerification();
+                        frappe.show_alert({message:'Google email verified and appointment settings saved',indicator:'green'});
+                        return;
+                    }
+                    if(popup.closed || Date.now()>deadline) {
+                        this.data.doctor.google_setup=result;
+                        this.showGoogleState(result);
+                        this.$root.find('.dd-google-error').text('Verification was not completed. Click Verify with Google to retry.');
+                        this.finishGoogleVerification();
+                        return;
+                    }
+                } catch(error) {
+                    this.$root.find('.dd-google-error').text('Could not check verification. Refresh the doctor profile to see its saved status.');
+                    this.finishGoogleVerification();
+                    return;
+                }
+                this.googleTimer=setTimeout(poll,5000);
+            };
+            this.googleTimer=setTimeout(poll,3000);
+        }
         updatePriceRequirements() {
+            this.$root.find('.dd-google-setting').prop('hidden', !this.$root.find('.dd-online-enabled').prop('checked'));
             for (const mode of ['opd', 'online']) {
                 const required = this.$root.find(`.dd-${mode}-enabled`).prop('checked');
                 this.$root.find(`#dd-${mode}-price`).prop('required', required).attr('aria-required', String(required));

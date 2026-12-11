@@ -364,6 +364,6 @@ doc_events.setdefault("Healthcare Settings", {})["validate"] = [
 doc_events.setdefault("Mobile Appointment Workflow", {})["validate"] = "mobile_app.opd_store.protect_workflow"
 
 # Durable token outbox and delivery reconciliation.
-scheduler_events = {"cron": {"* * * * *": ["mobile_app.token_notifications.process_pending", "mobile_app.consultation_notifications.process_pending", "mobile_app.opd_day_close.process_pending"]}}
+scheduler_events = {"cron": {"* * * * *": ["mobile_app.token_notifications.process_pending", "mobile_app.consultation_notifications.process_pending", "mobile_app.opd_day_close.process_pending", "mobile_app.meeting_recordings.process_pending"]}}
 
 # Manual encounter finalization after OPD route completion.

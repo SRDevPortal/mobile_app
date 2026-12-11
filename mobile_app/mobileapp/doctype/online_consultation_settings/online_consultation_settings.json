@@ -20,7 +20,13 @@
   "whatsapp_template",
   "whatsapp_language",
   "whatsapp_include_datetime",
-  "authorized_scopes"
+  "authorized_scopes",
+  "recording_section",
+  "recording_enabled",
+  "doctor_google_join",
+  "recording_folder_id",
+  "recording_auto_complete",
+  "recording_grace_seconds"
  ],
  "fields": [
   {
@@ -126,6 +132,42 @@
    "label": "Authorized Scopes",
    "hidden": 1,
    "read_only": 1
+  },
+  {
+   "fieldname": "recording_section",
+   "fieldtype": "Section Break",
+   "label": "Meeting recording"
+  },
+  {
+   "fieldname": "recording_enabled",
+   "fieldtype": "Check",
+   "label": "Enable automatic meeting recording",
+   "default": "0"
+  },
+  {
+   "fieldname": "recording_folder_id",
+   "fieldtype": "Data",
+   "label": "Google Drive folder ID",
+   "description": "Optional. Leave blank to keep recordings in the organizer\u2019s Google Meet folder."
+  },
+  {
+   "fieldname": "recording_auto_complete",
+   "fieldtype": "Check",
+   "label": "Complete appointment after meeting ends and recording is checked",
+   "default": "0"
+  },
+  {
+   "fieldname": "recording_grace_seconds",
+   "fieldtype": "Int",
+   "label": "Wait after meeting ends (seconds)",
+   "default": "120"
+  },
+  {
+   "fieldname": "doctor_google_join",
+   "fieldtype": "Check",
+   "default": "0",
+   "label": "Require verified doctor co-host before approval",
+   "description": "Save and verify the Google co-host email in Doctors to enable online approval. Approval configures co-host access and automatic recording. Recording tests are optional."
   }
  ],
  "permissions": [
