@@ -139,8 +139,7 @@ def verify(practitioner, expected_revision, appointment_settings=None):
     if not row or _revision(row) != str(expected_revision):
         frappe.throw('Save the Google email and refresh the doctor profile first.')
     callback = join.oauth.redirect_uri()
-    request = getattr(frappe.local, 'request', None)
-    if request and request.host.lower() != urlsplit(callback).netloc.lower():
+    if not join._same_browser_origin(callback):
         frappe.throw('Open ' + settings.public_url + '/app/doctor-clinical/doctors to verify in the same browser session.')
     state, nonce, verifier = PREFIX + secrets.token_urlsafe(32), secrets.token_urlsafe(32), secrets.token_urlsafe(48)
     challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b'=').decode()

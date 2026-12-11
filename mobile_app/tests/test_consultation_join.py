@@ -1,5 +1,6 @@
 import unittest
 from unittest.mock import patch, Mock
+from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
 
 import frappe
@@ -105,6 +106,36 @@ class TestConsultationJoin(unittest.TestCase):
         self.assertFalse(join.can_start(self.doc, calendar._context()))
         with self.assertRaises(frappe.ValidationError):
             self.begin()
+
+    def test_browser_origin_supports_proxy_without_trusting_forwarded_headers(self):
+        callback = 'https://clinic.example.com/api/method/callback'
+        cases = [
+            ('backend:8000', {'Origin':'https://clinic.example.com'}, True),
+            ('backend:8000', {'Referer':'https://clinic.example.com/app/doctor-clinical/doctors'}, True),
+            ('backend:8000', {'Origin':'https://CLINIC.example.com:443'}, True),
+            ('clinic.example.com:443', {}, True),
+            ('clinic.example.com', {}, True),
+            ('backend:8000', {}, False),
+            ('backend:8000', {'X-Forwarded-Host':'clinic.example.com'}, False),
+            ('clinic.example.com', {'Origin':'https://other.example.com','Referer':'https://clinic.example.com/app'}, False),
+            ('backend:8000', {'Origin':'null','Referer':'https://clinic.example.com/app'}, False),
+            ('backend:8000', {'Origin':'http://clinic.example.com'}, False),
+            ('backend:8000', {'Origin':'https://clinic.example.com:8443'}, False),
+            ('backend:8000', {'Origin':'https://clinic.example.com.attacker.example'}, False),
+            ('backend:8000', {'Origin':'https://user@clinic.example.com'}, False),
+            ('backend:8000', {'Origin':'https://clinic.example.com/path'}, False),
+            ('backend:8000', {'Origin':'https://clinic.example.com:invalid'}, False),
+        ]
+        for host, headers, expected in cases:
+            with self.subTest(host=host,headers=headers), patch.object(frappe.local, 'request', SimpleNamespace(host=host,headers=headers), create=True):
+                self.assertEqual(join._same_browser_origin(callback), expected)
+
+    def test_start_behind_proxy_keeps_public_callback_and_session(self):
+        with patch.object(frappe.local, 'request', SimpleNamespace(host='backend:8000',headers={'Origin':'https://clinic.example.com'}), create=True):
+            state, params = self.begin()
+        self.assertEqual(params['redirect_uri'], ['https://clinic.example.com'+settings.CALLBACK])
+        pending=frappe.cache.get_value('consultation_doctor_oauth:'+state)
+        self.assertEqual(pending['session'], 'test-session')
 
     def test_start_from_different_host_gives_public_site_instruction(self):
         with patch.object(frappe.local, 'request', Mock(host='localhost:8000'), create=True):

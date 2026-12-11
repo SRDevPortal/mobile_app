@@ -2,6 +2,7 @@ import unittest
 from datetime import datetime, timezone
 from urllib.parse import parse_qs, urlsplit
 from unittest.mock import patch, Mock
+from types import SimpleNamespace
 
 import frappe
 from mobile_app import doctor_google_account as accounts
@@ -47,6 +48,20 @@ class TestDoctorGoogleAccount(unittest.TestCase):
         params = parse_qs(urlsplit(result['url']).query)
         self.states.append(params['state'][0])
         return params
+
+    def test_profile_verification_behind_proxy_keeps_session_binding(self):
+        with patch.object(frappe.local, 'request', SimpleNamespace(host='backend:8000',headers={'Origin':'https://clinic.example.com'}), create=True):
+            params=self.begin()
+        self.assertEqual(params['redirect_uri'], ['https://clinic.example.com'+join.settings_api.CALLBACK])
+        pending=frappe.cache.get_value('consultation_profile_oauth:'+params['state'][0])
+        self.assertEqual(pending['session'],'doctor-session')
+        self.assertEqual(pending['email'],'doctor@gmail.com')
+        self.assertIn('code_challenge',params)
+
+    def test_profile_verification_rejects_other_browser_origin(self):
+        with patch.object(frappe.local, 'request', SimpleNamespace(host='clinic.example.com',headers={'Origin':'https://other.example.com'}), create=True):
+            with self.assertRaisesRegex(frappe.ValidationError,'same browser session'):
+                self.begin()
 
     def verify(self):
         params = self.begin()

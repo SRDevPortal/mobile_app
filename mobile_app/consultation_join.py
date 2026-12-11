@@ -41,6 +41,45 @@ def _session_key():
     return hashlib.sha256(sid.encode()).hexdigest()
 
 
+def _same_browser_origin(callback_url):
+    """Compare the browser's origin, not an internal reverse-proxy Host header.
+
+    Origin/Referer never select the callback: that URL remains fixed in settings.
+    OAuth state is still bound to the authenticated clinic session and PKCE.
+    Do not trust arbitrary Forwarded/X-Forwarded-Host headers here.
+    """
+    request = getattr(frappe.local, 'request', None)
+    if request is None:
+        return True
+
+    def origin(value, allow_path=False):
+        if not isinstance(value, str) or not value or value != value.strip():
+            return None
+        try:
+            parsed = urlsplit(value)
+            if (parsed.scheme not in ('http', 'https') or not parsed.hostname
+                    or parsed.username is not None or parsed.password is not None
+                    or (not allow_path and (parsed.path not in ('', '/') or parsed.query or parsed.fragment))):
+                return None
+            return (parsed.scheme.lower(), parsed.hostname.lower(),
+                    parsed.port or (443 if parsed.scheme.lower() == 'https' else 80))
+        except ValueError:
+            return None
+
+    expected = origin(callback_url, allow_path=True)
+    if not expected:
+        return False
+    headers = getattr(request, 'headers', {})
+    browser_origin = headers.get('Origin')
+    if browser_origin is not None:
+        return origin(browser_origin) == expected
+    referer = headers.get('Referer')
+    if referer is not None:
+        return origin(referer, allow_path=True) == expected
+    # Direct requests without browser headers retain the existing host check.
+    return origin(expected[0] + '://' + request.host) == expected
+
+
 def _appointment(doctype, name, lock=False):
     from mobile_app.api import appointment_calendar as calendar
     context = calendar._context()
@@ -89,8 +128,7 @@ def start(doctype, name):
     doc = _appointment(doctype, name)
     settings = _settings()
     callback_url = oauth.redirect_uri()
-    request = getattr(frappe.local, 'request', None)
-    if request and request.host.lower() != urlsplit(callback_url).netloc.lower():
+    if not _same_browser_origin(callback_url):
         frappe.throw('Open ' + settings.public_url + '/app/doctor-clinical and sign in as the doctor before starting. Google must return to the same clinic browser session.')
     state = PREFIX + secrets.token_urlsafe(32)
     nonce, verifier = secrets.token_urlsafe(32), secrets.token_urlsafe(48)
