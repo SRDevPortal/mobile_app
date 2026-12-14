@@ -946,18 +946,36 @@
         async startGoogleMeeting() {
             const record=this.selected;
             if(!record?.can_start_google_meeting || this.startingGoogleMeeting)return;
+            // Reserve the Meet tab during the click so browser popup blocking does
+            // not require another confirmation after the server checks finish.
             const popup=window.open('about:blank','_blank');
-            if(popup){popup.opener=null;popup.document.body.textContent='Preparing your consultation...';}
+            if(popup)popup.opener=null;
+            const $button=this.$root.find('[data-action="start-google-meeting"]');
+            const originalLabel=$button.html();
+            $button.prop('disabled',true).text('Preparing meeting...');
             this.startingGoogleMeeting=true;
             try {
                 const result=await frappe.xcall('mobile_app.consultation_join.start',{doctype:record.source_doctype,name:record.name});
-                if(popup && !popup.closed && result.email) {
-                    popup.document.body.textContent='Join this consultation using '+result.email+'. Google recording requires this verified account in a desktop browser. ';
-                    const link=popup.document.createElement('a');link.href=result.url;link.textContent='Join consultation';link.rel='noreferrer';popup.document.body.appendChild(link);
-                } else if(popup && !popup.closed)popup.location.href=result.url;
-                else window.location.href=result.url;
-            } catch(error) {if(popup && !popup.closed)popup.close();}
-            finally {this.startingGoogleMeeting=false;}
+                const target=new URL(result.url);
+                if(target.origin==='https://meet.google.com' && /^\/[a-z]+-[a-z]+-[a-z]+$/.test(target.pathname)) {
+                    if(result.email)frappe.show_alert({message:'Join Meet using '+esc(result.email)+'.',indicator:'blue'});
+                    if(popup && !popup.closed)popup.location.replace(target.href);
+                    else frappe.msgprint({title:'Open Google Meet',message:`Your browser did not open the meeting tab. <a href="${esc(target.href)}" target="_blank" rel="noopener noreferrer">Open Google Meet</a>`});
+                } else if(target.origin==='https://accounts.google.com' && target.pathname==='/o/oauth2/v2/auth') {
+                    // Older meetings that still require Google verification use
+                    // the current window, never an extra verification tab.
+                    if(popup && !popup.closed)popup.close();
+                    window.location.assign(target.href);
+                } else {
+                    throw new Error('Unexpected meeting destination');
+                }
+            } catch(error) {
+                if(popup && !popup.closed)popup.close();
+                if(error instanceof Error)frappe.msgprint('Could not open the meeting. Please try Start meeting again.');
+            } finally {
+                this.startingGoogleMeeting=false;
+                $button.prop('disabled',false).html(originalLabel);
+            }
         }
         async copyConsultationLink() {
             const link=this.selected?.meet_link;
