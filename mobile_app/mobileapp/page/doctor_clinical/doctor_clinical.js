@@ -669,7 +669,7 @@
             return typeof d.image === "string" && /^(\/(?!\/)|https?:\/\/)/i.test(d.image) ? `<img src="${esc(d.image)}" alt="${esc(d.name)}" data-doctor-initials="${esc(initials)}" loading="lazy">` : esc(initials);
         }
         googleSetupNotice(setup) {
-            return setup?.required && !setup.ready ? `<p class="ac-google-setup-warning" role="status">${esc(setup.message)} Open <strong>Doctors → Google account for online meetings</strong>.</p>` : '';
+            return setup?.required && !setup.ready ? `<p class="ac-google-setup-warning" role="status">${esc(setup.message)}</p>` : '';
         }
         onlineDoctorProfile(d, count, banner = false) {
             const photo=this.doctorPhoto(d);
@@ -1281,13 +1281,15 @@
         // Authorize before rendering a cached Desk page or starting any calendar requests.
         const $body = $(wrapper).find('.layout-main-section');
         const $target = $body.length ? $body : $(wrapper);
-        $target.html('<p role="status">Checking appointment access...</p>');
+        $target.empty().attr('aria-busy', 'true');
         let access;
         try {
             access = (await $.ajax({url: `/api/method/${API}.get_online_access`, dataType: 'json'})).message;
         } catch (error) {
             showAccessMessage($target, accessDenied(error));
             return;
+        } finally {
+            $target.removeAttr('aria-busy');
         }
         $target.empty();
         frappe.require(["/assets/frappe/js/lib/fullcalendar/fullcalendar.min.css","/assets/frappe/js/lib/fullcalendar/fullcalendar.min.js","/assets/mobile_app/css/doctor_clinical_layout.css","/assets/mobile_app/js/doctor_directory.js","/assets/mobile_app/css/opd_queue.css","/assets/mobile_app/js/opd_queue.js"],()=>{
