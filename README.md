@@ -45,6 +45,27 @@ The install and migration hooks also restore the workspace when it is missing,
 including sites where the old workspace import patch already ran without its
 JSON file. The repair hook leaves an existing workspace unchanged.
 
+### Retired Diet Chart template links
+
+MobileApp no longer provisions `Item Group Template`, `Item Group Template Item`,
+or the `Diet Chart Item Group Template` linking table. Diet Chart PDF attachments
+and individual item selection remain available.
+
+After backing up a site and deploying this update, run `bench --site <site-name>
+migrate`. The pre-schema patch removes the unused Diet Chart template field and
+the empty MobileApp-owned definitions in dependency order. It does not drop the
+physical tables. Repeated migrations and fresh installations do not recreate them.
+
+If records, another app's ownership, or external references exist, the patch
+preserves the dependency and prints/logs `MobileApp template cleanup deferred`
+with the reasons. A retained MobileApp linking table becomes a custom DocType so
+its records remain readable after its source files are retired. After resolving
+the reported dependencies, rerun only this cleanup with `bench --site <site-name>
+execute mobile_app.patches.v1_0.retire_item_group_templates.execute`.
+
+Auto PEX's ordinary item mappings remain supported. Its optional template mode
+requires templates supplied by another app or retained site customization.
+
 ### Contributing
 
 This app uses `pre-commit` for code formatting and linting. Please [install pre-commit](https://pre-commit.com/#installation) and enable it for this repository:

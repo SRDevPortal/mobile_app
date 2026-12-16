@@ -104,7 +104,8 @@ def setup_clinical_role_permissions():
     from frappe.permissions import add_permission, update_permission_property
     from mobile_app.clinical_access import ROLES
     grants = {
-        "Patient Encounter": ("read", "write", "create", "submit", "print"),
+        # Appointment access must not grant clinical submission rights.
+        "Patient Encounter": ("read", "write", "create", "print"),
         "Patient": ("read", "select"),
         "Healthcare Practitioner": ("read", "write", "select"),
         "Practitioner Schedule": ("read", "write", "create", "select"),

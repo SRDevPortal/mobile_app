@@ -1,4 +1,4 @@
-"""Diet Chart PDF, item, and item group template links, managed by MobileApp."""
+"""Diet Chart PDF and individual item links, managed by MobileApp."""
 
 from urllib.parse import unquote, urlsplit
 
@@ -6,15 +6,11 @@ import frappe
 from frappe import _
 from frappe.custom.doctype.custom_field.custom_field import create_custom_fields
 
-from mobile_app.item_group_template_setup import ensure_item_group_templates
-
 
 def after_migrate():
     if not frappe.db.exists("DocType", "Diet Chart"):
         return
-    ensure_item_group_templates()
     frappe.reload_doc("mobileapp", "doctype", "diet_chart_item")
-    frappe.reload_doc("mobileapp", "doctype", "diet_chart_item_group_template")
     create_custom_fields({
         "Diet Chart": [{
             "fieldname": "custom_diet_chart_pdf",
@@ -30,14 +26,6 @@ def after_migrate():
             "options": "Diet Chart Item",
             "insert_after": "custom_diet_chart_pdf",
             "description": "Select one or more items to link to this diet chart.",
-            "module": "MobileApp",
-        }, {
-            "fieldname": "custom_item_group_templates",
-            "label": "Item Group Templates",
-            "fieldtype": "Table MultiSelect",
-            "options": "Diet Chart Item Group Template",
-            "insert_after": "custom_items",
-            "description": "Select one or more item group templates to link to this diet chart.",
             "module": "MobileApp",
         }]
     })
