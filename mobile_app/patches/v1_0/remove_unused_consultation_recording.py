@@ -3,8 +3,7 @@ import frappe
 
 
 def execute():
-    retired = ('Online Consultation Session', 'Online Consultation Recording',
-               'Online Consultation Doctor Account')
+    retired = ('Online Consultation Session', 'Online Consultation Recording')
     # Never discard recordings if this app is migrated on another, previously active site.
     for doctype in retired:
         if frappe.db.table_exists(doctype) and frappe.db.count(doctype):
