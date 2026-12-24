@@ -3,13 +3,18 @@ const fs = require('node:fs'), vm = require('node:vm'), assert = require('node:a
 const source = fs.readFileSync(__dirname + '/../public/js/patient_encounter_autosave.js', 'utf8');
 
 function fixture(settings = {enabled: true, delay_seconds: 30}) {
+    let finishManual;
     let now = 0, serial = 0, auto = 0, manual = 0, marker, handler, resolveSettings, rejectSettings;
     const timers = new Map(), events = {}, routes = [], alerts = [], calls = [];
     const frm = {
         doc: {name: 'PE-1', doctype: 'Patient Encounter', docstatus: 0, sr_encounter_type: 'Appointment'},
         is_new: () => false, is_dirty: () => Boolean(frm.doc.__unsaved),
         dirty() { frm.doc.__unsaved = 1; events['dirty.appointment_autosave'](); },
-        async save() { manual++; frm.doc.__unsaved = 0; },
+        async save() {
+            manual++;
+            if (frm.delayManual) await new Promise(resolve => { finishManual = resolve; });
+            frm.doc.__unsaved = 0;
+        },
         validate_and_save(action, callback, btn, onError, resolve) {
             assert.equal(action, 'Save'); auto++; marker = frm.doc.__opd_autosave; frm.doc.__unsaved = 0; resolve();
         },
@@ -32,7 +37,7 @@ function fixture(settings = {enabled: true, delay_seconds: 30}) {
     vm.runInContext(`new Function(${JSON.stringify(source)})();`, context);
     handler(frm);
     if (settings !== null) resolveSettings(settings);
-    return {frm, frappe, alerts, calls, ready: frm._appointment_autosave.settings_ready,
+    return {frm, frappe, alerts, calls, finishManual: () => finishManual(), ready: frm._appointment_autosave.settings_ready,
         resolveSettings, rejectSettings, refresh: () => handler(frm), leave: () => routes.forEach(fn => fn()),
         input: () => events['input.appointment_autosave'](),
         get auto() { return auto; }, get manual() { return manual; }, get marker() { return marker; },
@@ -108,4 +113,36 @@ test('mandatory fields still block autosave', async () => {
     f.frappe.model.has_value = () => false;
     f.frm.dirty(); await f.advance(30000); assert.equal(f.auto, 0);
     assert.match(f.alerts[0].message, /required fields/);
+});
+
+test('manual validation blocks an autosave even before the AJAX request starts', async () => {
+    const f = fixture(); await f.ready;
+    f.frm.delayManual = true;
+    f.frm.dirty();
+    const save = f.frm.save('Save');
+    await f.advance(30000);
+    assert.equal(f.auto, 0);
+    f.finishManual(); await save;
+    await f.advance(30000);
+    assert.equal(f.auto, 0);
+    f.frm.dirty(); await f.advance(30000);
+    assert.equal(f.auto, 1);
+});
+
+test('an in-flight autosave cleans up its original draft and schedules the next draft', async () => {
+    const f = fixture(); await f.ready;
+    const original = f.frm.doc, validate = f.frm.validate_and_save;
+    let finish;
+    f.frm.validate_and_save = (action, callback, btn, error, resolve) => { finish = resolve; };
+    f.frm.dirty();
+    const pending = f.advance(30000);
+    assert.equal(original.__opd_autosave, 1);
+    f.leave();
+    f.frm.doc = {...original, name: 'PE-2', __opd_autosave: undefined};
+    f.frm.dirty();
+    finish(); await pending;
+    assert.equal(original.__opd_autosave, undefined);
+    f.frm.validate_and_save = validate;
+    await f.advance(30000);
+    assert.equal(f.auto, 1);
 });

@@ -14,16 +14,21 @@ function setup_appointment_autosave(frm) {
         !frm.is_new() && frm.doc.docstatus === 0 && !frm.save_disabled &&
         (frm.doc.sr_encounter_type || '').trim().toLowerCase() === 'appointment';
     const originalSave = frm.save.bind(frm);
-    frm.save = function (action, ...args) {
+    let pendingManualSaves = 0;
+    frm.save = async function (action, ...args) {
         const savedDoc = frm.doc.name;
-        return Promise.resolve(originalSave(action, ...args)).then(result => {
+        pendingManualSaves++;
+        try {
+            const result = await originalSave(action, ...args);
             // Reset notifications only after this encounter is successfully saved.
             if (frm.doc.name === savedDoc && !frm.is_dirty()) {
                 clearTimeout(state.timer);
                 state.notice = null;
             }
             return result;
-        });
+        } finally {
+            pendingManualSaves--;
+        }
     };
     const schedule = () => {
         clearTimeout(state.timer);
@@ -39,7 +44,7 @@ function setup_appointment_autosave(frm) {
             return;
         }
         // Let link lookups, manual saves and attachment saves finish first.
-        if (frappe.ui.form.is_saving || frappe.request.ajax_count || frm._skipNextSaveDueToProof) {
+        if (pendingManualSaves || frappe.ui.form.is_saving || frappe.request.ajax_count || frm._skipNextSaveDueToProof) {
             schedule();
             return;
         }
@@ -47,6 +52,7 @@ function setup_appointment_autosave(frm) {
             notify(__('Autosave is waiting for required fields. Click Save to see which fields are missing.'), 'orange');
             return;
         }
+        const draft = frm.doc;
         state.saving = true;
         try {
             // Normal AJAX draft save preserves all validation and permissions.
@@ -68,8 +74,9 @@ function setup_appointment_autosave(frm) {
         } catch (error) {
             if (frm.doc.name === name) notify(__('Save failed - use Save to retry'), 'red');
         } finally {
-            delete frm.doc.__opd_autosave;
+            delete draft.__opd_autosave;
             state.saving = false;
+            if (frm.doc !== draft && eligible() && frm.is_dirty()) schedule();
         }
     };
     // Dirty includes parent fields, child edits, row additions and deletions.
